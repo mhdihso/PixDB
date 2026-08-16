@@ -16,15 +16,15 @@ static void LoadInternal(ExtensionLoader &loader) {
 	pixdb::RegisterVectorModule(loader);
 }
 
-void PixDBExtension::Load(ExtensionLoader &loader) {
+void PixdbExtension::Load(ExtensionLoader &loader) {
 	LoadInternal(loader);
 }
 
-std::string PixDBExtension::Name() {
+std::string PixdbExtension::Name() {
 	return "pixdb";
 }
 
-std::string PixDBExtension::Version() const {
+std::string PixdbExtension::Version() const {
 #ifdef EXT_VERSION_PIXDB
 	return EXT_VERSION_PIXDB;
 #else

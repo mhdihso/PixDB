@@ -4,7 +4,7 @@
 
 namespace duckdb {
 
-class PixDBExtension : public Extension {
+class PixdbExtension : public Extension {
 public:
 	void Load(ExtensionLoader &loader) override;
 	std::string Name() override;
