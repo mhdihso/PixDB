@@ -1,0 +1,12 @@
+# name: test/sql/pixdb.test
+# description: verify that the PixDB extension loads
+# group: [sql]
+
+require pixdb
+
+query I
+SELECT count(*)
+FROM duckdb_extensions()
+WHERE extension_name = 'pixdb' AND loaded;
+----
+1
