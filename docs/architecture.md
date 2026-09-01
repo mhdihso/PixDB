@@ -33,7 +33,11 @@ PixDB extension
 ### `functions`
 
 Owns the SQL-facing API and registration of scalar, aggregate, and table
-functions. It should be a thin boundary over the domain modules.
+functions. It should be a thin boundary over the domain modules. Stage 2 adds
+`pixdb_ascii(path)`, which invokes the configured `ascii-image-converter`
+executable and returns its standard output as a DuckDB `VARCHAR`, and
+`pixdb_ascii_lines(path)`, which exposes the same output one line per row for
+terminal-friendly display.
 
 ### `image`
 
@@ -61,5 +65,15 @@ storage pages, transactions, query execution, or general-purpose optimization.
 ## Current load path
 
 `pixdb_extension.cpp` is the composition root. It calls one registration
-function per module. The registration functions are empty in Stage 0 so the
-extension can build and load without prematurely defining its public SQL API.
+function per module. The functions module registers the Stage 2 ASCII settings
+and scalar function; the remaining module registration functions are still
+placeholders.
+
+## External-process boundary
+
+`ascii-image-converter` is written in Go. PixDB integrates it through its
+cross-platform CLI instead of embedding a Go runtime into the C++ extension.
+The executable path is configurable, arguments are passed directly without a
+shell, stderr is captured for SQL errors, and output is limited to 64 MiB. Each
+input row starts one converter process, so the initial function is intended for
+interactive and small-batch use rather than bulk ingestion.

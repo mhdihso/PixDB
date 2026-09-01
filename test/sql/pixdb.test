@@ -10,3 +10,64 @@ FROM duckdb_extensions()
 WHERE extension_name = 'pixdb' AND loaded;
 ----
 1
+
+query I
+SELECT count(*)
+FROM duckdb_functions()
+WHERE function_name = 'pixdb_ascii';
+----
+1
+
+query I
+SELECT count(*)
+FROM duckdb_functions()
+WHERE function_name = 'pixdb_ascii_lines' AND function_type = 'table';
+----
+1
+
+query I
+SELECT current_setting('pixdb_ascii_width');
+----
+80
+
+statement ok
+SET pixdb_ascii_width = 32;
+
+query I
+SELECT current_setting('pixdb_ascii_width');
+----
+32
+
+statement ok
+SET pixdb_ascii_color = true;
+
+statement ok
+SET pixdb_ascii_grayscale = true;
+
+statement error
+SELECT pixdb_ascii('not-used.png');
+----
+Invalid Input Error: pixdb_ascii_color and pixdb_ascii_grayscale cannot both be enabled
+
+statement ok
+RESET pixdb_ascii_color;
+
+statement ok
+RESET pixdb_ascii_grayscale;
+
+statement ok
+RESET pixdb_ascii_width;
+
+statement ok
+SET pixdb_ascii_converter_path = 'printf';
+
+skipif windows
+query T
+SELECT ascii_line
+FROM pixdb_ascii_lines('%s\n%s\n');
+----
+--width
+80
+
+statement ok
+RESET pixdb_ascii_converter_path;

@@ -14,6 +14,7 @@ include_directories(src/include)
 set(
   EXTENSION_SOURCES
   src/pixdb_extension.cpp
+  src/functions/ascii.cpp
   src/functions/functions.cpp
   src/image/image.cpp
   src/ingestion/ingestion.cpp

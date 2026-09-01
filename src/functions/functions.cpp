@@ -1,10 +1,11 @@
 #include "pixdb/functions/functions.hpp"
+#include "pixdb/functions/ascii.hpp"
 
 namespace duckdb {
 namespace pixdb {
 
-void RegisterFunctions(ExtensionLoader &) {
-	// User-facing SQL functions will be registered here.
+void RegisterFunctions(ExtensionLoader &loader) {
+	RegisterAsciiFunction(loader);
 }
 
 } // namespace pixdb
