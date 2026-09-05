@@ -26,6 +26,123 @@ WHERE function_name = 'pixdb_ascii_lines' AND function_type = 'table';
 1
 
 query I
+SELECT count(*)
+FROM duckdb_functions()
+WHERE function_name = 'pixdb_images' AND function_type = 'table';
+----
+1
+
+query T
+SELECT format || ':' || width || 'x' || height || ':' || channels || ':' || has_alpha
+FROM pixdb_images('duckdb/logo/DuckDB_Logo-stacked.png');
+----
+png:770x592:4:true
+
+query I
+SELECT count(*)
+FROM pixdb_images('duckdb/logo/*');
+----
+4
+
+query IIII
+SELECT count(*), min(width), max(width), count(DISTINCT format)
+FROM pixdb_images('duckdb/logo/*.png');
+----
+4	770	1000	1
+
+query TTTTTTTT
+SELECT typeof(filename), typeof(format), typeof(width), typeof(height),
+       typeof(channels), typeof(has_alpha), typeof(size), typeof(last_modified)
+FROM pixdb_images('duckdb/logo/DuckDB_Logo-stacked.png');
+----
+VARCHAR	VARCHAR	UINTEGER	UINTEGER	UTINYINT	BOOLEAN	UBIGINT	TIMESTAMP
+
+query I
+SELECT count(*)
+FROM pixdb_images('duckdb/logo/*.does-not-exist');
+----
+0
+
+query I
+SELECT count(*)
+FROM pixdb_images('test/data/images/*.txt');
+----
+0
+
+statement error
+SELECT * FROM pixdb_images('test/data/images/broken.jpg');
+----
+Invalid Input Error: pixdb_images failed for 'test/data/images/broken.jpg': unsupported image format; expected JPEG, PNG, GIF, or BMP
+
+statement error
+SELECT * FROM pixdb_images('test/data/images/broken.gif');
+----
+Invalid Input Error: pixdb_images failed for 'test/data/images/broken.gif': invalid gif image metadata (width=10, height=0, channels=4)
+
+query I
+SELECT count(*)
+FROM pixdb_images('test/data/images/broken.jpg', ignore_errors = true);
+----
+0
+
+query I
+SELECT count(*)
+FROM pixdb_images('test/data/images/*', ignore_errors = true);
+----
+4
+
+query TII
+SELECT format, width, height
+FROM pixdb_images('test/data/images/valid image تصویر.png');
+----
+png	4	4
+
+query TII
+SELECT format, width, height
+FROM pixdb_images('test/data/images/sample.*')
+ORDER BY format;
+----
+bmp	4	4
+gif	4	4
+jpeg	4	4
+
+statement error
+SELECT * FROM pixdb_images('test/data/images/missing.png');
+----
+IO Error: pixdb_images file does not exist: 'test/data/images/missing.png'
+
+statement error
+SELECT * FROM pixdb_images(NULL);
+----
+Binder Error: pixdb_images source cannot be NULL
+
+statement error
+SELECT * FROM pixdb_images('');
+----
+Binder Error: pixdb_images source cannot be empty
+
+statement error
+SELECT * FROM pixdb_images('https://example.com/image.png');
+----
+Not implemented Error: pixdb_images currently supports local files only
+
+statement error
+SELECT * FROM pixdb_images('duckdb/logo/*.png', ignore_errors = NULL);
+----
+Binder Error: pixdb_images ignore_errors cannot be NULL
+
+statement ok
+CREATE TEMP TABLE pixdb_image_catalog AS
+SELECT filename, format, width, height
+FROM pixdb_images('duckdb/logo/DuckDB_Logo-stacked.png');
+
+query TII
+SELECT format, width, height
+FROM pixdb_image_catalog;
+----
+png	770	592
+
+query I
 SELECT current_setting('pixdb_ascii_width');
 ----
 80

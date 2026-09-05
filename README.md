@@ -10,10 +10,8 @@ capabilities. The original project idea is documented in the
 
 ## Current status
 
-This repository is at **Stage 2: ASCII image rendering**. It contains a
-buildable DuckDB extension, module boundaries, and a `pixdb_ascii()` SQL
-function backed by
-[ascii-image-converter](https://github.com/TheZoraiz/ascii-image-converter).
+PixDB currently supports querying local image collections as relational rows
+and rendering images as terminal-friendly ASCII art.
 
 DuckDB owns:
 
@@ -45,6 +43,7 @@ test/sql/                        # DuckDB SQLLogicTests
 docs/                            # Architecture and development notes
 duckdb/                          # Pinned DuckDB submodule
 extension-ci-tools/              # DuckDB extension build tooling
+third_party/stb/                  # Pinned image metadata decoder
 ```
 
 ## Build
@@ -56,6 +55,12 @@ git clone --recurse-submodules https://github.com/mhdihso/PixDB.git
 cd PixDB
 GEN=ninja make
 make test
+```
+
+For an existing checkout, initialize newly added dependencies before building:
+
+```sh
+git submodule update --init --recursive
 ```
 
 Without Ninja, run `make` directly. The loadable artifact is produced at:
@@ -71,6 +76,64 @@ Start the development DuckDB shell with:
 ```
 
 The extension is preloaded in that shell.
+
+## Query image collections
+
+`pixdb_images()` scans one local file or glob pattern and returns one row per
+JPEG, PNG, GIF, or BMP image:
+
+```sql
+SELECT *
+FROM pixdb_images('/photos/**/*');
+```
+
+The returned columns are:
+
+| Column | Type | Purpose |
+| --- | --- | --- |
+| `filename` | `VARCHAR` | Matched file path |
+| `format` | `VARCHAR` | `jpeg`, `png`, `gif`, or `bmp` |
+| `width` | `UINTEGER` | Encoded width in pixels |
+| `height` | `UINTEGER` | Encoded height in pixels |
+| `channels` | `UTINYINT` | Encoded color-channel count |
+| `has_alpha` | `BOOLEAN` | Whether the decoded channel layout has alpha |
+| `size` | `UBIGINT` | File size in bytes |
+| `last_modified` | `TIMESTAMP` | Filesystem modification timestamp |
+
+Use normal DuckDB SQL to filter, aggregate, and materialize the results:
+
+```sql
+-- Find the largest landscape images.
+SELECT filename, width, height
+FROM pixdb_images('/photos/**/*')
+WHERE width > height
+ORDER BY width * height DESC
+LIMIT 20;
+
+-- Summarize the collection by format.
+SELECT format, count(*) AS image_count, sum(size) AS total_bytes
+FROM pixdb_images('/photos/**/*')
+GROUP BY format;
+
+-- Persist a refreshable metadata catalog in DuckDB.
+CREATE TABLE image_catalog AS
+SELECT *, current_timestamp AS indexed_at
+FROM pixdb_images('/photos/**/*');
+```
+
+Glob scans ignore files without supported image signatures. An image whose
+header cannot be parsed, or an unsupported exact file, produces an error
+containing its path. Use `ignore_errors = true` to skip those files:
+
+```sql
+SELECT *
+FROM pixdb_images('/photos/**/*', ignore_errors = true);
+```
+
+An unmatched glob returns zero rows; an unmatched exact path is an error. The
+first version is intentionally local-filesystem-only. Image headers are parsed
+without validating or decoding the full pixel buffer, and the scan supports
+DuckDB projection pushdown so it only materializes requested result columns.
 
 ## ASCII image rendering
 
@@ -150,6 +213,13 @@ when opening a new connection.
 
 New capabilities should be exposed through DuckDB extension APIs. PixDB should
 not grow a second SQL parser, catalog, storage manager, executor, or optimizer.
+
+## Third-party components
+
+Image header parsing uses the pinned
+[stb_image](https://github.com/nothings/stb) submodule. ASCII rendering uses
+[ascii-image-converter](https://github.com/TheZoraiz/ascii-image-converter) as
+a runtime executable.
 
 ## License
 

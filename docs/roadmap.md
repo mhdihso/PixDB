@@ -18,13 +18,24 @@
 - [x] Validate settings and surface converter failures as SQL errors
 - [x] Add SQL settings tests and a real converter smoke test
 
+## Stage 3 — Image metadata queries
+
+- [x] Add `pixdb_images(path_or_glob, ignore_errors := false)`
+- [x] Discover local files through DuckDB's filesystem API
+- [x] Detect JPEG, PNG, GIF, and BMP by file signature
+- [x] Read dimensions and channel metadata without decoding full pixels
+- [x] Return filesystem size and modification time
+- [x] Support projection pushdown and deterministic file ordering
+- [x] Handle empty globs, malformed image headers, spaces, and Unicode paths
+- [x] Add SQL tests for querying and materializing image metadata
+
 ## Next design inputs
 
 The following items are intentionally open until the project requirements are
 provided:
 
-- the first ingestion table-function API
-- supported image formats and storage model (paths, blobs, or both)
+- the long-term storage model beyond external paths and materialized metadata
+- additional image formats and EXIF metadata
 - eager versus lazy feature extraction
 - initial metadata and visual features
 - embedding model and inference boundary
@@ -35,8 +46,8 @@ provided:
 
 This sequence is a placeholder, not a committed feature plan:
 
-1. Define the image ingestion and storage contract.
-2. Add image metadata and input validation behind a table function.
-3. Return deterministic metadata or one inexpensive visual feature.
-4. Add batch ingestion with tests and error semantics.
+1. Add an inexpensive deterministic visual feature such as average brightness.
+2. Decide whether managed image BLOB storage is needed alongside external paths.
+3. Add batch catalog refresh and stale-file semantics.
+4. Add EXIF orientation and camera metadata where available.
 5. Add embeddings and vector search only after the relational path is stable.

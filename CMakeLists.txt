@@ -9,7 +9,14 @@ project(${TARGET_NAME})
 set(CMAKE_CXX_STANDARD "17" CACHE STRING "C++ standard to enforce")
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb/stb_image.h")
+  message(
+    FATAL_ERROR
+      "stb_image is missing; run: git submodule update --init --recursive")
+endif()
+
 include_directories(src/include)
+include_directories(SYSTEM third_party/stb)
 
 set(
   EXTENSION_SOURCES
@@ -17,6 +24,9 @@ set(
   src/functions/ascii.cpp
   src/functions/functions.cpp
   src/image/image.cpp
+  src/image/metadata.cpp
+  src/image/stb_image.cpp
+  src/ingestion/images.cpp
   src/ingestion/ingestion.cpp
   src/vector/vector.cpp)
 

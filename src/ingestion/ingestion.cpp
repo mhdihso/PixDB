@@ -1,10 +1,11 @@
 #include "pixdb/ingestion/ingestion.hpp"
+#include "pixdb/ingestion/images.hpp"
 
 namespace duckdb {
 namespace pixdb {
 
-void RegisterIngestionModule(ExtensionLoader &) {
-	// Ingestion behavior will be added after the SQL surface is defined.
+void RegisterIngestionModule(ExtensionLoader &loader) {
+	RegisterImagesFunction(loader);
 }
 
 } // namespace pixdb

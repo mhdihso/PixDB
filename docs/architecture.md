@@ -42,13 +42,17 @@ terminal-friendly display.
 ### `image`
 
 Owns image decoding, metadata extraction, and deterministic visual metrics such
-as brightness, entropy, contrast, and blur. Library choices are intentionally
-undecided at this stage.
+as brightness, entropy, contrast, and blur. The initial metadata reader uses
+the pinned `stb_image` dependency to inspect JPEG, PNG, GIF, and BMP headers
+without decoding full pixel buffers.
 
 ### `ingestion`
 
 Owns discovery and ingestion workflows, likely through DuckDB table functions
 or replacement scans. It should produce regular DuckDB values and tables.
+`pixdb_images(source, ignore_errors := false)` uses DuckDB's filesystem globbing
+and returns image metadata as ordinary relational rows. It supports projection
+pushdown and currently accepts local files only.
 
 ### `vector`
 
@@ -65,9 +69,9 @@ storage pages, transactions, query execution, or general-purpose optimization.
 ## Current load path
 
 `pixdb_extension.cpp` is the composition root. It calls one registration
-function per module. The functions module registers the Stage 2 ASCII settings
-and scalar function; the remaining module registration functions are still
-placeholders.
+function per module. The functions module registers the ASCII settings and
+rendering functions, while the ingestion module registers the `pixdb_images`
+table function. The vector module remains a placeholder.
 
 ## External-process boundary
 

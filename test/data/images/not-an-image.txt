@@ -1,0 +1,1 @@
+PixDB glob scans should ignore ordinary non-image files.
