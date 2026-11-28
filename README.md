@@ -151,7 +151,7 @@ go install github.com/TheZoraiz/ascii-image-converter@latest
 ```
 
 Configure the renderer with DuckDB settings and call `pixdb_ascii()` with a
-local image path or supported URL:
+local image path (URLs require `SET pixdb_ascii_allow_urls = true`):
 
 ```sql
 SET pixdb_ascii_width = 40;
@@ -174,6 +174,12 @@ FROM pixdb_ascii_lines('/absolute/path/to/photo.jpg');
 
 `pixdb_ascii` rejects GIF input with an error, because the converter would play the
 animation endlessly instead of returning a frame.
+
+Because the converter is a separate process, DuckDB cannot sandbox it.
+`pixdb_ascii` and `pixdb_ascii_lines` therefore refuse to run when
+`enable_external_access` is false. In shared deployments, also run
+`SET lock_configuration = true` after configuration so users cannot change
+`pixdb_ascii_converter_path`.
 
 The converter executable defaults to `ascii-image-converter` on `PATH`. Set an
 explicit location when necessary:
@@ -198,6 +204,7 @@ Available PixDB settings:
 | `pixdb_ascii_dither` | `false` | Dither braille output |
 | `pixdb_ascii_threshold` | `128` | Braille threshold, zero to 255 |
 | `pixdb_ascii_timeout_ms` | `30000` | Maximum converter run time; zero disables the timeout |
+| `pixdb_ascii_allow_urls` | `false` | Allow `http(s)` image URLs, which the converter fetches itself |
 | `pixdb_ascii_flip_x` | `false` | Horizontal flip |
 | `pixdb_ascii_flip_y` | `false` | Vertical flip |
 

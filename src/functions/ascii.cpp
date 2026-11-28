@@ -10,6 +10,7 @@
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/config.hpp"
+#include "duckdb/main/settings.hpp"
 
 #include <array>
 #include <cerrno>
@@ -52,6 +53,7 @@ struct AsciiSettings {
 	bool dither;
 	uint64_t threshold;
 	uint64_t timeout_ms;
+	bool allow_urls;
 	bool flip_x;
 	bool flip_y;
 };
@@ -96,6 +98,7 @@ AsciiSettings ReadSettings(ClientContext &context) {
 	settings.dither = GetSetting(context, "pixdb_ascii_dither").GetValue<bool>();
 	settings.threshold = GetSetting(context, "pixdb_ascii_threshold").GetValue<uint64_t>();
 	settings.timeout_ms = GetSetting(context, "pixdb_ascii_timeout_ms").GetValue<uint64_t>();
+	settings.allow_urls = GetSetting(context, "pixdb_ascii_allow_urls").GetValue<bool>();
 	settings.flip_x = GetSetting(context, "pixdb_ascii_flip_x").GetValue<bool>();
 	settings.flip_y = GetSetting(context, "pixdb_ascii_flip_y").GetValue<bool>();
 	return settings;
@@ -543,6 +546,13 @@ string RunConverter(ClientContext &context, const string &image_path, const Asci
 		throw InvalidInputException("pixdb_ascii image path cannot be empty");
 	}
 	ValidateSettings(settings);
+	// The converter is an external process that DuckDB cannot sandbox, so honor enable_external_access.
+	if (!Settings::Get<EnableExternalAccessSetting>(DBConfig::GetConfig(context))) {
+		throw PermissionException("pixdb_ascii is disabled because enable_external_access is false");
+	}
+	if (FileSystem::IsRemoteFile(image_path) && !settings.allow_urls) {
+		throw PermissionException("pixdb_ascii URL input is disabled; SET pixdb_ascii_allow_urls = true to enable it");
+	}
 	// ascii-image-converter plays GIFs as an endless animation, which would never return a result.
 	if (LooksLikeGif(context, image_path)) {
 		throw InvalidInputException("pixdb_ascii does not support GIF input: '%s'", image_path);
@@ -640,6 +650,9 @@ void RegisterAsciiSettings(ExtensionLoader &loader) {
 	config.AddExtensionOption("pixdb_ascii_timeout_ms",
 	                          "Maximum converter run time in milliseconds; zero disables the timeout",
 	                          LogicalType::UBIGINT, Value::UBIGINT(30000));
+	config.AddExtensionOption("pixdb_ascii_allow_urls",
+	                          "Allow the converter to fetch http(s) URLs; bypasses DuckDB's network controls",
+	                          LogicalType::BOOLEAN, Value(false));
 	config.AddExtensionOption("pixdb_ascii_flip_x", "Flip ASCII output horizontally", LogicalType::BOOLEAN,
 	                          Value(false));
 	config.AddExtensionOption("pixdb_ascii_flip_y", "Flip ASCII output vertically", LogicalType::BOOLEAN, Value(false));
