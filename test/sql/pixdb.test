@@ -203,3 +203,29 @@ SELECT channels, has_alpha::INTEGER
 FROM pixdb_images('test/data/images/sample.gif');
 ----
 4	1
+
+# A directory source scans everything below it; non-image files are skipped.
+query T
+SELECT replace(filename, 'test/data/tree/', '')
+FROM pixdb_images('test/data/tree')
+ORDER BY filename;
+----
+a.jpg
+album.png/c.gif
+sub/b.bmp
+
+query I
+SELECT count(*) FROM pixdb_images('test/data/tree/');
+----
+3
+
+# A directory whose name looks like an image is not treated as an image file.
+query T
+SELECT replace(filename, 'test/data/tree/', '')
+FROM pixdb_images('test/data/tree/*.png');
+----
+
+query I
+SELECT count(*) FROM pixdb_images('test/data/tree/album.png');
+----
+1

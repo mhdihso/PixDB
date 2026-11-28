@@ -85,10 +85,24 @@ unique_ptr<FunctionData> ImagesBind(ClientContext &context, TableFunctionBindInp
 	}
 
 	auto &fs = FileSystem::GetFileSystem(context);
-	result->files = fs.Glob(source);
+	// A directory source scans every file below it.
+	if (!result->source_has_glob && fs.DirectoryExists(source)) {
+		auto directory = source;
+		while (directory.size() > 1 && (directory.back() == '/' || directory.back() == '\\')) {
+			directory.pop_back();
+		}
+		result->source_has_glob = true;
+		result->files = fs.Glob(fs.JoinPath(directory, "**"));
+	} else {
+		result->files = fs.Glob(source);
+	}
 	if (result->files.empty() && !result->source_has_glob) {
 		throw IOException("pixdb_images file does not exist: '%s'", source);
 	}
+	// Directories can match a glob (for example a folder named "album.png"); they are not images.
+	result->files.erase(std::remove_if(result->files.begin(), result->files.end(),
+	                                   [&](const OpenFileInfo &file) { return fs.DirectoryExists(file.path); }),
+	                    result->files.end());
 	for (const auto &file : result->files) {
 		if (FileSystem::IsRemoteFile(file.path)) {
 			throw NotImplementedException("pixdb_images currently supports local files only: '%s'", file.path);
