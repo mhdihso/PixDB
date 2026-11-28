@@ -261,3 +261,53 @@ Invalid Input Error: pixdb_ascii does not support GIF input
 
 statement ok
 RESET pixdb_ascii_allow_urls;
+
+statement error
+SET pixdb_ascii_width = 0;
+----
+Invalid Input Error: pixdb_ascii_width must be between 1 and 1000
+
+statement error
+SET pixdb_ascii_width = 1001;
+----
+Invalid Input Error: pixdb_ascii_width must be between 1 and 1000
+
+statement error
+SET pixdb_ascii_height = 1001;
+----
+Invalid Input Error: pixdb_ascii_height must be between 0 and 1000
+
+statement error
+SET pixdb_ascii_threshold = 256;
+----
+Invalid Input Error: pixdb_ascii_threshold must be between 0 and 255
+
+statement error
+SET pixdb_ascii_converter_path = '';
+----
+Invalid Input Error: pixdb_ascii_converter_path cannot be empty
+
+statement error
+SET pixdb_ascii_map = repeat('x', 4097);
+----
+Invalid Input Error: pixdb_ascii_map cannot exceed 4096 bytes
+
+query I
+SELECT current_setting('pixdb_ascii_width');
+----
+80
+
+statement error
+SELECT pixdb_ascii('');
+----
+Invalid Input Error: pixdb_ascii image path cannot be empty
+
+query I
+SELECT pixdb_ascii(NULL) IS NULL;
+----
+true
+
+statement error
+SELECT * FROM pixdb_ascii_lines(NULL);
+----
+Invalid Input Error: pixdb_ascii_lines image path cannot be NULL

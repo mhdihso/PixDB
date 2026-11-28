@@ -208,6 +208,12 @@ Available PixDB settings:
 | `pixdb_ascii_flip_x` | `false` | Horizontal flip |
 | `pixdb_ascii_flip_y` | `false` | Vertical flip |
 
+Settings are validated when they are set, so an out-of-range value fails at
+`SET` rather than when a function first runs. `pixdb_ascii(NULL)` returns
+`NULL`, while an empty path or a `NULL` path passed to `pixdb_ascii_lines` is an
+error. Converter output is limited to 64 MiB. The converter path is not checked
+until a function runs.
+
 Inspect the active settings with:
 
 ```sql

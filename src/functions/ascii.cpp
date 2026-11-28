@@ -86,6 +86,8 @@ Value GetSetting(ClientContext &context, const string &name) {
 	return value;
 }
 
+void ValidateSettings(const AsciiSettings &settings);
+
 AsciiSettings ReadSettings(ClientContext &context) {
 	AsciiSettings settings;
 	settings.converter_path = StringValue::Get(GetSetting(context, "pixdb_ascii_converter_path"));
@@ -103,6 +105,7 @@ AsciiSettings ReadSettings(ClientContext &context) {
 	settings.allow_urls = GetSetting(context, "pixdb_ascii_allow_urls").GetValue<bool>();
 	settings.flip_x = GetSetting(context, "pixdb_ascii_flip_x").GetValue<bool>();
 	settings.flip_y = GetSetting(context, "pixdb_ascii_flip_y").GetValue<bool>();
+	ValidateSettings(settings);
 	return settings;
 }
 
@@ -572,7 +575,6 @@ string RunConverter(ClientContext &context, const string &image_path, const Asci
 	if (image_path.empty()) {
 		throw InvalidInputException("pixdb_ascii image path cannot be empty");
 	}
-	ValidateSettings(settings);
 	// The converter is an external process that DuckDB cannot sandbox, so honor enable_external_access.
 	if (!Settings::Get<EnableExternalAccessSetting>(DBConfig::GetConfig(context))) {
 		throw PermissionException("pixdb_ascii is disabled because enable_external_access is false");
@@ -627,7 +629,6 @@ unique_ptr<FunctionData> PixdbAsciiLinesBind(ClientContext &context, TableFuncti
 		throw InvalidInputException("pixdb_ascii_lines image path cannot be empty");
 	}
 	auto settings = ReadSettings(context);
-	ValidateSettings(settings);
 	return_types.emplace_back(LogicalType::VARCHAR);
 	names.emplace_back("ascii_line");
 	return make_uniq<AsciiLinesBindData>(std::move(image_path), std::move(settings));
@@ -651,16 +652,48 @@ void PixdbAsciiLinesFunction(ClientContext &, TableFunctionInput &input, DataChu
 	output.SetCardinality(count);
 }
 
+// Reject out-of-range values at SET time instead of when a function first runs.
+void ValidateConverterPathSetting(ClientContext &, SetScope, Value &parameter) {
+	if (!parameter.IsNull() && StringValue::Get(parameter).empty()) {
+		throw InvalidInputException("pixdb_ascii_converter_path cannot be empty");
+	}
+}
+
+void ValidateWidthSetting(ClientContext &, SetScope, Value &parameter) {
+	auto width = parameter.GetValue<uint64_t>();
+	if (width == 0 || width > 1000) {
+		throw InvalidInputException("pixdb_ascii_width must be between 1 and 1000");
+	}
+}
+
+void ValidateHeightSetting(ClientContext &, SetScope, Value &parameter) {
+	if (parameter.GetValue<uint64_t>() > 1000) {
+		throw InvalidInputException("pixdb_ascii_height must be between 0 and 1000");
+	}
+}
+
+void ValidateThresholdSetting(ClientContext &, SetScope, Value &parameter) {
+	if (parameter.GetValue<uint64_t>() > 255) {
+		throw InvalidInputException("pixdb_ascii_threshold must be between 0 and 255");
+	}
+}
+
+void ValidateMapSetting(ClientContext &, SetScope, Value &parameter) {
+	if (!parameter.IsNull() && StringValue::Get(parameter).size() > 4096) {
+		throw InvalidInputException("pixdb_ascii_map cannot exceed 4096 bytes");
+	}
+}
+
 void RegisterAsciiSettings(ExtensionLoader &loader) {
 	auto &config = DBConfig::GetConfig(loader.GetDatabaseInstance());
 	config.AddExtensionOption("pixdb_ascii_converter_path", "Path to the ascii-image-converter executable",
-	                          LogicalType::VARCHAR, Value("ascii-image-converter"));
+	                          LogicalType::VARCHAR, Value("ascii-image-converter"), ValidateConverterPathSetting);
 	config.AddExtensionOption("pixdb_ascii_width", "ASCII output width in characters", LogicalType::UBIGINT,
-	                          Value::UBIGINT(80));
+	                          Value::UBIGINT(80), ValidateWidthSetting);
 	config.AddExtensionOption("pixdb_ascii_height", "ASCII output height; zero preserves aspect ratio",
-	                          LogicalType::UBIGINT, Value::UBIGINT(0));
+	                          LogicalType::UBIGINT, Value::UBIGINT(0), ValidateHeightSetting);
 	config.AddExtensionOption("pixdb_ascii_map", "Custom character map ordered darkest to lightest",
-	                          LogicalType::VARCHAR, Value(""));
+	                          LogicalType::VARCHAR, Value(""), ValidateMapSetting);
 	config.AddExtensionOption("pixdb_ascii_color", "Emit ANSI-colored ASCII output", LogicalType::BOOLEAN,
 	                          Value(false));
 	config.AddExtensionOption("pixdb_ascii_grayscale", "Emit ANSI grayscale ASCII output", LogicalType::BOOLEAN,
@@ -673,7 +706,7 @@ void RegisterAsciiSettings(ExtensionLoader &loader) {
 	config.AddExtensionOption("pixdb_ascii_dither", "Apply dithering to braille output", LogicalType::BOOLEAN,
 	                          Value(false));
 	config.AddExtensionOption("pixdb_ascii_threshold", "Braille threshold from zero to 255", LogicalType::UBIGINT,
-	                          Value::UBIGINT(128));
+	                          Value::UBIGINT(128), ValidateThresholdSetting);
 	config.AddExtensionOption("pixdb_ascii_timeout_ms",
 	                          "Maximum converter run time in milliseconds; zero disables the timeout",
 	                          LogicalType::UBIGINT, Value::UBIGINT(30000));
