@@ -194,6 +194,7 @@ Available PixDB settings:
 | `pixdb_ascii_braille` | `false` | Unicode braille rendering |
 | `pixdb_ascii_dither` | `false` | Dither braille output |
 | `pixdb_ascii_threshold` | `128` | Braille threshold, zero to 255 |
+| `pixdb_ascii_timeout_ms` | `30000` | Maximum converter run time; zero disables the timeout |
 | `pixdb_ascii_flip_x` | `false` | Horizontal flip |
 | `pixdb_ascii_flip_y` | `false` | Vertical flip |
 

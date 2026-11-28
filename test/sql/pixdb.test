@@ -193,3 +193,50 @@ SELECT rtrim(pixdb_ascii('--version'), chr(10));
 
 statement ok
 RESET pixdb_ascii_converter_path;
+
+statement ok
+SET pixdb_ascii_timeout_ms = 200;
+
+statement ok
+SET pixdb_ascii_converter_path = 'test/data/scripts/slow-converter.sh';
+
+skipif windows
+statement error
+SELECT pixdb_ascii('x');
+----
+IO Error: ascii-image-converter timed out after 200 ms
+
+skipif windows
+statement error
+SELECT * FROM pixdb_ascii_lines('x');
+----
+IO Error: ascii-image-converter timed out after 200 ms
+
+statement ok
+SET pixdb_ascii_converter_path = 'test/data/scripts/failing-converter.sh';
+
+skipif windows
+statement error
+SELECT pixdb_ascii('x');
+----
+failed with exit code 3: something went wrong
+
+statement ok
+SET pixdb_ascii_converter_path = 'test/data/scripts/warning-converter.sh';
+
+skipif windows
+query T
+SELECT rtrim(pixdb_ascii('x'), chr(10));
+----
+ascii
+
+statement ok
+RESET pixdb_ascii_converter_path;
+
+statement ok
+RESET pixdb_ascii_timeout_ms;
+
+query I
+SELECT current_setting('pixdb_ascii_timeout_ms');
+----
+30000
