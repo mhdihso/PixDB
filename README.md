@@ -121,6 +121,22 @@ SELECT *, current_timestamp AS indexed_at
 FROM pixdb_images('/photos/**/*');
 ```
 
+`pixdb_images` also accepts a list of paths or globs, and a directory path
+scans everything below it:
+
+```sql
+SELECT * FROM pixdb_images(['/photos/a.jpg', '/more/**/*.png']);
+```
+
+To read metadata for paths that already live in a table, use the scalar
+`pixdb_image_info(path)`, which returns a `STRUCT` with the same fields as the
+table function (without `filename`). It raises an error for unreadable or
+unsupported files and returns `NULL` for a `NULL` path:
+
+```sql
+SELECT id, pixdb_image_info(path).width AS width FROM photos;
+```
+
 Glob scans ignore files without supported image signatures. An image whose
 header cannot be parsed, or an unsupported exact file, produces an error
 containing its path. Use `ignore_errors = true` to skip those files:

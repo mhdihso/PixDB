@@ -30,7 +30,7 @@ SELECT count(*)
 FROM duckdb_functions()
 WHERE function_name = 'pixdb_images' AND function_type = 'table';
 ----
-1
+2
 
 query T
 SELECT format || ':' || width || 'x' || height || ':' || channels || ':' || has_alpha
@@ -227,5 +227,68 @@ FROM pixdb_images('test/data/tree/*.png');
 
 query I
 SELECT count(*) FROM pixdb_images('test/data/tree/album.png');
+----
+1
+
+# Path lists
+query I
+SELECT count(*) FROM pixdb_images(['test/data/images/sample.jpg', 'test/data/images/sample.bmp']);
+----
+2
+
+query I
+SELECT count(*) FROM pixdb_images(['test/data/images/sample.*', 'test/data/images/sample.jpg']);
+----
+3
+
+statement error
+SELECT * FROM pixdb_images([]::VARCHAR[]);
+----
+Binder Error: pixdb_images source list cannot be empty
+
+statement error
+SELECT * FROM pixdb_images(['test/data/images/sample.jpg', NULL]);
+----
+Binder Error: pixdb_images source list cannot contain NULL
+
+statement error
+SELECT * FROM pixdb_images(['test/data/images/sample.jpg', 'test/data/images/missing.png']);
+----
+IO Error: pixdb_images file does not exist
+
+# Scalar metadata for a column of paths
+statement ok
+CREATE TEMP TABLE photo_paths AS
+SELECT * FROM (VALUES (1, 'test/data/images/sample.jpg'), (2, 'test/data/images/sample.bmp'), (3, NULL::VARCHAR)) t(id, path);
+
+query ITII
+SELECT id, pixdb_image_info(path).format, pixdb_image_info(path).width, pixdb_image_info(path).height
+FROM photo_paths
+ORDER BY id;
+----
+1	jpeg	4	4
+2	bmp	4	4
+3	NULL	NULL	NULL
+
+query TTTTTTT
+SELECT typeof(i.format), typeof(i.width), typeof(i.height), typeof(i.channels), typeof(i.has_alpha), typeof(i.size),
+       typeof(i.last_modified)
+FROM (SELECT pixdb_image_info('test/data/images/sample.jpg') AS i);
+----
+VARCHAR	UINTEGER	UINTEGER	UTINYINT	BOOLEAN	UBIGINT	TIMESTAMP
+
+statement error
+SELECT pixdb_image_info('test/data/images/not-an-image.txt');
+----
+Invalid Input Error: pixdb_image_info: unsupported image format
+
+statement error
+SELECT pixdb_image_info('test/data/images/missing.png');
+----
+IO Error
+
+query I
+SELECT count(*) FROM pixdb_images('test/data/images/sample.jpg') s, (SELECT pixdb_image_info('test/data/images/sample.jpg') AS i) t
+WHERE s.width = t.i.width;
 ----
 1
