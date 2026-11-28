@@ -154,6 +154,19 @@ image has them swapped. Image headers are parsed
 without validating or decoding the full pixel buffer, and the scan supports
 DuckDB projection pushdown so it only materializes requested result columns.
 
+## Visual features
+
+`pixdb_brightness(path)` returns the mean Rec. 601 luma of an image as a
+`DOUBLE` from 0.0 (black) to 1.0 (white). Alpha is ignored, a GIF uses its first
+frame, and the whole image is decoded, so it is more expensive than
+`pixdb_images`:
+
+```sql
+SELECT filename, pixdb_brightness(filename) AS brightness
+FROM pixdb_images('/photos/**/*')
+ORDER BY brightness DESC;
+```
+
 ## ASCII image rendering
 
 PixDB uses `ascii-image-converter` as a runtime dependency. On macOS, install
