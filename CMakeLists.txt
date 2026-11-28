@@ -23,6 +23,7 @@ set(
   src/pixdb_extension.cpp
   src/functions/ascii.cpp
   src/functions/functions.cpp
+  src/image/ascii_render.cpp
   src/image/image.cpp
   src/image/metadata.cpp
   src/image/stb_image.cpp
