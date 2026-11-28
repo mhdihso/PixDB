@@ -95,7 +95,7 @@ The returned columns are:
 | `format` | `VARCHAR` | `jpeg`, `png`, `gif`, or `bmp` |
 | `width` | `UINTEGER` | Encoded width in pixels |
 | `height` | `UINTEGER` | Encoded height in pixels |
-| `channels` | `UTINYINT` | Encoded color-channel count |
+| `channels` | `UTINYINT` | Color-channel count (GIF: 4 only when a frame uses a transparent color, else 3) |
 | `has_alpha` | `BOOLEAN` | Whether the decoded channel layout has alpha |
 | `size` | `UBIGINT` | File size in bytes |
 | `last_modified` | `TIMESTAMP` | Filesystem modification timestamp |

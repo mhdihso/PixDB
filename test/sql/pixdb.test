@@ -188,3 +188,18 @@ FROM pixdb_ascii_lines('%s\n%s\n');
 
 statement ok
 RESET pixdb_ascii_converter_path;
+
+query TII
+SELECT filename.split('/')[-1], channels, has_alpha::INTEGER
+FROM pixdb_images('test/data/gif/*.gif')
+ORDER BY filename;
+----
+opaque.gif	3	0
+transparent.gif	4	1
+
+# sample.gif has a transparent color index in its graphic control extension.
+query II
+SELECT channels, has_alpha::INTEGER
+FROM pixdb_images('test/data/images/sample.gif');
+----
+4	1
