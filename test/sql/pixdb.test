@@ -251,7 +251,13 @@ SELECT * FROM pixdb_ascii_lines('test/data/images/sample.gif');
 ----
 Invalid Input Error: pixdb_ascii does not support GIF input
 
+statement ok
+SET pixdb_ascii_allow_urls = true;
+
 statement error
 SELECT pixdb_ascii('https://example.com/animation.GIF?size=small');
 ----
 Invalid Input Error: pixdb_ascii does not support GIF input
+
+statement ok
+RESET pixdb_ascii_allow_urls;

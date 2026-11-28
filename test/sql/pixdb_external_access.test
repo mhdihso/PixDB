@@ -1,0 +1,31 @@
+# name: test/sql/pixdb_external_access.test
+# description: PixDB ASCII functions must respect DuckDB's external access restrictions
+# group: [sql]
+
+require pixdb
+
+statement error
+SELECT pixdb_ascii('https://example.com/image.png');
+----
+Permission Error: pixdb_ascii URL input is disabled
+
+statement error
+SELECT * FROM pixdb_ascii_lines('https://example.com/image.png');
+----
+Permission Error: pixdb_ascii URL input is disabled
+
+statement ok
+SET pixdb_ascii_converter_path = '/bin/echo';
+
+statement ok
+SET enable_external_access = false;
+
+statement error
+SELECT pixdb_ascii('image.png');
+----
+Permission Error: pixdb_ascii is disabled because enable_external_access is false
+
+statement error
+SELECT * FROM pixdb_ascii_lines('image.png');
+----
+Permission Error: pixdb_ascii is disabled because enable_external_access is false
