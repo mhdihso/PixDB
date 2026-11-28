@@ -3,6 +3,7 @@
 #include "pixdb/image/metadata.hpp"
 
 #include "duckdb/common/algorithm.hpp"
+#include "duckdb/common/set.hpp"
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/file_system.hpp"
@@ -29,7 +30,8 @@ enum ImageColumn : column_t {
 struct ImagesBindData : public TableFunctionData {
 	vector<OpenFileInfo> files;
 	bool ignore_errors = false;
-	bool source_has_glob = false;
+	// Whether each file was selected by a glob or directory scan, so stray non-images can be skipped silently.
+	vector<bool> file_from_glob;
 };
 
 struct ImagesGlobalState : public GlobalTableFunctionState {
@@ -61,21 +63,40 @@ bool CanIgnoreError(const ErrorData &error) {
 	}
 }
 
-unique_ptr<FunctionData> ImagesBind(ClientContext &context, TableFunctionBindInput &input,
-                                    vector<LogicalType> &return_types, vector<string> &names) {
-	if (input.inputs[0].IsNull()) {
+vector<string> ReadSources(const Value &input) {
+	if (input.IsNull()) {
 		throw BinderException("pixdb_images source cannot be NULL");
 	}
-	auto source = StringValue::Get(input.inputs[0]);
-	if (source.empty()) {
-		throw BinderException("pixdb_images source cannot be empty");
+	vector<string> sources;
+	if (input.type().id() == LogicalTypeId::LIST) {
+		for (const auto &child : ListValue::GetChildren(input)) {
+			if (child.IsNull()) {
+				throw BinderException("pixdb_images source list cannot contain NULL");
+			}
+			sources.push_back(StringValue::Get(child));
+		}
+		if (sources.empty()) {
+			throw BinderException("pixdb_images source list cannot be empty");
+		}
+	} else {
+		sources.push_back(StringValue::Get(input));
 	}
-	if (FileSystem::IsRemoteFile(source)) {
-		throw NotImplementedException("pixdb_images currently supports local files only");
+	for (const auto &source : sources) {
+		if (source.empty()) {
+			throw BinderException("pixdb_images source cannot be empty");
+		}
+		if (FileSystem::IsRemoteFile(source)) {
+			throw NotImplementedException("pixdb_images currently supports local files only");
+		}
 	}
+	return sources;
+}
+
+unique_ptr<FunctionData> ImagesBind(ClientContext &context, TableFunctionBindInput &input,
+                                    vector<LogicalType> &return_types, vector<string> &names) {
+	auto sources = ReadSources(input.inputs[0]);
 
 	auto result = make_uniq<ImagesBindData>();
-	result->source_has_glob = FileSystem::HasGlob(source);
 	auto ignore_entry = input.named_parameters.find("ignore_errors");
 	if (ignore_entry != input.named_parameters.end()) {
 		if (ignore_entry->second.IsNull()) {
@@ -85,30 +106,54 @@ unique_ptr<FunctionData> ImagesBind(ClientContext &context, TableFunctionBindInp
 	}
 
 	auto &fs = FileSystem::GetFileSystem(context);
-	// A directory source scans every file below it.
-	if (!result->source_has_glob && fs.DirectoryExists(source)) {
-		auto directory = source;
-		while (directory.size() > 1 && (directory.back() == '/' || directory.back() == '\\')) {
-			directory.pop_back();
+	for (const auto &source : sources) {
+		auto source_has_glob = FileSystem::HasGlob(source);
+		vector<OpenFileInfo> matches;
+		// A directory source scans every file below it.
+		if (!source_has_glob && fs.DirectoryExists(source)) {
+			auto directory = source;
+			while (directory.size() > 1 && (directory.back() == '/' || directory.back() == '\\')) {
+				directory.pop_back();
+			}
+			source_has_glob = true;
+			matches = fs.Glob(fs.JoinPath(directory, "**"));
+		} else {
+			matches = fs.Glob(source);
 		}
-		result->source_has_glob = true;
-		result->files = fs.Glob(fs.JoinPath(directory, "**"));
-	} else {
-		result->files = fs.Glob(source);
-	}
-	if (result->files.empty() && !result->source_has_glob) {
-		throw IOException("pixdb_images file does not exist: '%s'", source);
-	}
-	// Directories can match a glob (for example a folder named "album.png"); they are not images.
-	result->files.erase(std::remove_if(result->files.begin(), result->files.end(),
-	                                   [&](const OpenFileInfo &file) { return fs.DirectoryExists(file.path); }),
-	                    result->files.end());
-	for (const auto &file : result->files) {
-		if (FileSystem::IsRemoteFile(file.path)) {
-			throw NotImplementedException("pixdb_images currently supports local files only: '%s'", file.path);
+		if (matches.empty() && !source_has_glob) {
+			throw IOException("pixdb_images file does not exist: '%s'", source);
+		}
+		for (auto &match : matches) {
+			if (FileSystem::IsRemoteFile(match.path)) {
+				throw NotImplementedException("pixdb_images currently supports local files only: '%s'", match.path);
+			}
+			// Directories can match a glob (for example a folder named "album.png"); they are not images.
+			if (fs.DirectoryExists(match.path)) {
+				continue;
+			}
+			result->files.push_back(std::move(match));
+			result->file_from_glob.push_back(source_has_glob);
 		}
 	}
-	sort(result->files.begin(), result->files.end());
+	// Sort files together with their glob flag so ordering stays deterministic.
+	vector<idx_t> order(result->files.size());
+	for (idx_t index = 0; index < order.size(); index++) {
+		order[index] = index;
+	}
+	sort(order.begin(), order.end(),
+	     [&](idx_t left, idx_t right) { return result->files[left].path < result->files[right].path; });
+	vector<OpenFileInfo> sorted_files;
+	vector<bool> sorted_flags;
+	set<string> seen;
+	for (auto index : order) {
+		if (!seen.insert(result->files[index].path).second) {
+			continue; // the same file selected by two sources appears once
+		}
+		sorted_files.push_back(std::move(result->files[index]));
+		sorted_flags.push_back(result->file_from_glob[index]);
+	}
+	result->files = std::move(sorted_files);
+	result->file_from_glob = std::move(sorted_flags);
 
 	names.emplace_back("filename");
 	return_types.emplace_back(LogicalType::VARCHAR);
@@ -197,7 +242,8 @@ void ImagesFunction(ClientContext &context, TableFunctionInput &input, DataChunk
 	idx_t output_count = 0;
 
 	while (state.file_offset < bind_data.files.size() && output_count < STANDARD_VECTOR_SIZE) {
-		auto &file = bind_data.files[state.file_offset++];
+		auto file_index = state.file_offset++;
+		auto &file = bind_data.files[file_index];
 		try {
 			WriteImageRow(context, state, file, output_count, output);
 			output_count++;
@@ -206,7 +252,8 @@ void ImagesFunction(ClientContext &context, TableFunctionInput &input, DataChunk
 			if (!CanIgnoreError(error)) {
 				throw;
 			}
-			if (bind_data.ignore_errors || (bind_data.source_has_glob && !HasSupportedImageExtension(file.path))) {
+			if (bind_data.ignore_errors ||
+			    (bind_data.file_from_glob[file_index] && !HasSupportedImageExtension(file.path))) {
 				continue;
 			}
 			throw InvalidInputException("pixdb_images failed for '%s': %s", file.path, error.RawMessage());
@@ -218,10 +265,15 @@ void ImagesFunction(ClientContext &context, TableFunctionInput &input, DataChunk
 } // namespace
 
 void RegisterImagesFunction(ExtensionLoader &loader) {
-	auto function = TableFunction("pixdb_images", {LogicalType::VARCHAR}, ImagesFunction, ImagesBind, ImagesInit);
-	function.named_parameters["ignore_errors"] = LogicalType::BOOLEAN;
-	function.projection_pushdown = true;
-	loader.RegisterFunction(function);
+	TableFunctionSet set("pixdb_images");
+	for (const auto &source_type :
+	     vector<LogicalType> {LogicalType::VARCHAR, LogicalType::LIST(LogicalType::VARCHAR)}) {
+		TableFunction function("pixdb_images", {source_type}, ImagesFunction, ImagesBind, ImagesInit);
+		function.named_parameters["ignore_errors"] = LogicalType::BOOLEAN;
+		function.projection_pushdown = true;
+		set.AddFunction(function);
+	}
+	loader.RegisterFunction(set);
 }
 
 } // namespace pixdb
