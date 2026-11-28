@@ -1,0 +1,100 @@
+# name: test/sql/pixdb_edge_cases.test
+# description: failure paths and limits for the ASCII functions and image scans
+# group: [sql]
+
+require pixdb
+
+# --- ASCII converter failures (stand-in executables, POSIX only) ---
+
+statement ok
+SET pixdb_ascii_renderer = 'converter';
+
+statement ok
+SET pixdb_ascii_converter_path = 'definitely-not-a-real-converter';
+
+skipif windows
+statement error
+SELECT pixdb_ascii('test/data/images/sample.jpg');
+----
+IO Error: PixDB could not start ascii-image-converter
+
+skipif windows
+statement error
+SELECT * FROM pixdb_ascii_lines('test/data/images/sample.jpg');
+----
+IO Error: PixDB could not start ascii-image-converter
+
+# `yes` prints forever, so the 64 MiB output limit must stop it instead of waiting for it to finish.
+statement ok
+SET pixdb_ascii_converter_path = 'yes';
+
+statement ok
+SET pixdb_ascii_timeout_ms = 0;
+
+skipif windows
+statement error
+SELECT pixdb_ascii('x');
+----
+Invalid Input Error: ascii-image-converter output exceeded 64 MiB
+
+statement ok
+RESET pixdb_ascii_timeout_ms;
+
+statement ok
+RESET pixdb_ascii_converter_path;
+
+statement ok
+RESET pixdb_ascii_renderer;
+
+# NULL input to the scalar function produces NULL for both renderers.
+query I
+SELECT pixdb_ascii(NULL::VARCHAR) IS NULL;
+----
+true
+
+# --- Image scan edge cases ---
+
+statement error
+SELECT * FROM pixdb_images('test/data/edge/empty.png');
+----
+Invalid Input Error: pixdb_images failed for 'test/data/edge/empty.png': unsupported image format
+
+statement error
+SELECT * FROM pixdb_images('test/data/edge/truncated.png');
+----
+Invalid Input Error: pixdb_images failed for 'test/data/edge/truncated.png'
+
+query I
+SELECT count(*) FROM pixdb_images('test/data/edge/*.png', ignore_errors = true);
+----
+0
+
+# The same files in a mixed glob only fail loudly without ignore_errors.
+statement error
+SELECT count(*) FROM pixdb_images('test/data/edge/*');
+----
+Invalid Input Error: pixdb_images failed for
+
+query I
+SELECT count(*) FROM pixdb_images('test/data/edge/*', ignore_errors = true);
+----
+0
+
+# Multi-column projections keep working when columns are reordered or repeated.
+query TII
+SELECT format, height, width
+FROM pixdb_images('test/data/images/sample.jpg');
+----
+jpeg	4	4
+
+query II
+SELECT width, width
+FROM pixdb_images('test/data/images/sample.jpg');
+----
+4	4
+
+# A projection of only a filesystem column still scans the file.
+query I
+SELECT size > 0 FROM pixdb_images('test/data/images/sample.jpg');
+----
+true

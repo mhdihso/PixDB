@@ -341,6 +341,9 @@ string RunProcess(ClientContext &context, const vector<string> &arguments, uint6
 		if (!output_open && !error_open) {
 			break;
 		}
+		if (output_too_large) {
+			break;
+		}
 		if (context.IsInterrupted()) {
 			interrupted = true;
 			break;
@@ -351,7 +354,7 @@ string RunProcess(ClientContext &context, const vector<string> &arguments, uint6
 		}
 		Sleep(PROCESS_POLL_INTERVAL_MS);
 	}
-	if (timed_out || interrupted) {
+	if (timed_out || interrupted || output_too_large) {
 		TerminateProcess(process_info.hProcess, 1);
 	}
 	WaitForSingleObject(process_info.hProcess, INFINITE);
@@ -520,14 +523,14 @@ string RunProcess(ClientContext &context, vector<string> &arguments, uint64_t ti
 		    !ReadPipeChunk(standard_error.read_fd, error_output, error_too_large, read_error)) {
 			standard_error.CloseRead();
 		}
-		if (read_error != 0) {
-			break;
+		if (read_error != 0 || output_too_large) {
+			break; // stop reading: a runaway converter must not be drained forever
 		}
 	}
 	standard_output.CloseRead();
 	standard_error.CloseRead();
 
-	if (timed_out || interrupted || read_error != 0) {
+	if (timed_out || interrupted || read_error != 0 || output_too_large) {
 		kill(process_id, SIGKILL);
 	}
 	int status = 0;
