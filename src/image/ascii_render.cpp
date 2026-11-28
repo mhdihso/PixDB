@@ -22,8 +22,8 @@ constexpr uint64_t MAX_IMAGE_PIXELS = 100ULL * 1000ULL * 1000ULL;
 // Terminal cells are roughly twice as tall as they are wide.
 constexpr double CELL_ASPECT = 0.5;
 
-const char *DEFAULT_MAP = " .:-=+*#%@";
-const char *COMPLEX_MAP = " .'`^\",:;Il!i><~+_-?][}{1)(|\\/tfjrxnuvczXYUJCLQ0OZmwqpdbkhao*#MW&8%B@$";
+const char *const DEFAULT_MAP = " .:-=+*#%@";
+const char *const COMPLEX_MAP = " .'`^\",:;Il!i><~+_-?][}{1)(|\\/tfjrxnuvczXYUJCLQ0OZmwqpdbkhao*#MW&8%B@$";
 
 struct Rgb {
 	float r, g, b;
