@@ -1,6 +1,10 @@
 #include "pixdb/functions/ascii.hpp"
 
+#include "pixdb/image/metadata.hpp"
+
 #include "duckdb/common/exception.hpp"
+#include "duckdb/common/file_system.hpp"
+#include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/function/scalar_function.hpp"
 #include "duckdb/function/table_function.hpp"
@@ -518,11 +522,31 @@ string RunProcess(ClientContext &context, vector<string> &arguments, uint64_t ti
 }
 #endif
 
+bool LooksLikeGif(ClientContext &context, const string &image_path) {
+	if (FileSystem::IsRemoteFile(image_path)) {
+		auto query = image_path.find_first_of("?#");
+		auto location = StringUtil::Lower(image_path.substr(0, query));
+		return StringUtil::EndsWith(location, ".gif");
+	}
+	try {
+		auto &fs = FileSystem::GetFileSystem(context);
+		auto handle = fs.OpenFile(image_path, FileFlags::FILE_FLAGS_READ);
+		return DetectImageFormat(*handle) == "gif";
+	} catch (std::exception &) {
+		// Missing or unreadable files are reported by the converter with its own message.
+		return false;
+	}
+}
+
 string RunConverter(ClientContext &context, const string &image_path, const AsciiSettings &settings) {
 	if (image_path.empty()) {
 		throw InvalidInputException("pixdb_ascii image path cannot be empty");
 	}
 	ValidateSettings(settings);
+	// ascii-image-converter plays GIFs as an endless animation, which would never return a result.
+	if (LooksLikeGif(context, image_path)) {
+		throw InvalidInputException("pixdb_ascii does not support GIF input: '%s'", image_path);
+	}
 	auto arguments = BuildArguments(image_path, settings);
 	return RunProcess(context, arguments, settings.timeout_ms);
 }

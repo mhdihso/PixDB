@@ -172,6 +172,9 @@ SELECT ascii_line
 FROM pixdb_ascii_lines('/absolute/path/to/photo.jpg');
 ```
 
+`pixdb_ascii` rejects GIF input with an error, because the converter would play the
+animation endlessly instead of returning a frame.
+
 The converter executable defaults to `ascii-image-converter` on `PATH`. Set an
 explicit location when necessary:
 
