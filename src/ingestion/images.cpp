@@ -206,10 +206,12 @@ void WriteImageRow(ClientContext &context, const ImagesGlobalState &state, const
 		auto &column_vector = output.data[output_column];
 		switch (column_id) {
 		case IMAGE_COLUMN_FILENAME:
-			FlatVector::GetData<string_t>(column_vector)[output_row] = StringVector::AddString(column_vector, file.path);
+			FlatVector::GetData<string_t>(column_vector)[output_row] =
+			    StringVector::AddString(column_vector, file.path);
 			break;
 		case IMAGE_COLUMN_FORMAT:
-			FlatVector::GetData<string_t>(column_vector)[output_row] = StringVector::AddString(column_vector, metadata.format);
+			FlatVector::GetData<string_t>(column_vector)[output_row] =
+			    StringVector::AddString(column_vector, metadata.format);
 			break;
 		case IMAGE_COLUMN_WIDTH:
 			FlatVector::GetData<uint32_t>(column_vector)[output_row] = metadata.width;
