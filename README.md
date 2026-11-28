@@ -130,7 +130,8 @@ SELECT *
 FROM pixdb_images('/photos/**/*', ignore_errors = true);
 ```
 
-An unmatched glob returns zero rows; an unmatched exact path is an error. The
+A directory path scans every file below it, like `dir/**`. Directories that match a
+glob are never treated as images. An unmatched glob returns zero rows; an unmatched exact path is an error. The
 first version is intentionally local-filesystem-only. Image headers are parsed
 without validating or decoding the full pixel buffer, and the scan supports
 DuckDB projection pushdown so it only materializes requested result columns.
