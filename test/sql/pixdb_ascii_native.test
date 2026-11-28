@@ -1,0 +1,157 @@
+# name: test/sql/pixdb_ascii_native.test
+# description: native ASCII renderer
+# group: [sql]
+
+require pixdb
+
+statement ok
+SET pixdb_ascii_width = 8;
+
+query I
+SELECT length(pixdb_ascii('test/data/images/sample.jpg')) > 0;
+----
+true
+
+# 4x4 source at width 8 keeps the aspect ratio with half-height cells: 8 columns, 4 rows.
+query II
+SELECT count(*), max(length(ascii_line))
+FROM pixdb_ascii_lines('test/data/images/sample.jpg');
+----
+4	8
+
+# GIF and BMP (including top-down BMP) render natively.
+query I
+SELECT count(*) FROM pixdb_ascii_lines('test/data/images/sample.gif');
+----
+4
+
+query I
+SELECT count(*) FROM pixdb_ascii_lines('test/data/images/sample.bmp');
+----
+4
+
+query I
+SELECT count(*) FROM pixdb_ascii_lines('test/data/images/valid image تصویر.png');
+----
+4
+
+statement ok
+SET pixdb_ascii_height = 3;
+
+query I
+SELECT count(*) FROM pixdb_ascii_lines('test/data/images/sample.jpg');
+----
+3
+
+statement ok
+RESET pixdb_ascii_height;
+
+# A two-character map is ordered darkest to lightest; negative swaps the two characters.
+statement ok
+SET pixdb_ascii_map = 'ab';
+
+statement ok
+CREATE TEMP TABLE map_normal AS
+SELECT pixdb_ascii('duckdb/logo/DuckDB_Logo-stacked.png') AS art;
+
+statement ok
+SET pixdb_ascii_negative = true;
+
+statement ok
+CREATE TEMP TABLE map_negative AS
+SELECT pixdb_ascii('duckdb/logo/DuckDB_Logo-stacked.png') AS art;
+
+query I
+SELECT translate(n.art, 'ab', 'ba') = i.art
+FROM map_normal n, map_negative i;
+----
+true
+
+query I
+SELECT length(replace(art, 'a', '')) > 0 AND length(replace(art, 'b', '')) > 0
+FROM map_normal;
+----
+true
+
+statement ok
+RESET pixdb_ascii_negative;
+
+statement ok
+RESET pixdb_ascii_map;
+
+# Color output contains ANSI escapes and resets each line.
+statement ok
+SET pixdb_ascii_color = true;
+
+query I
+SELECT bool_and(ascii_line LIKE '%' || chr(27) || '[38;2;%' AND ascii_line LIKE '%' || chr(27) || '[0m')
+FROM pixdb_ascii_lines('test/data/images/sample.jpg');
+----
+true
+
+statement ok
+RESET pixdb_ascii_color;
+
+# Braille output uses the U+2800 block; cells are 2x4 pixels, so a square image at width 8 needs 4 rows.
+statement ok
+SET pixdb_ascii_braille = true;
+
+query II
+SELECT count(*), max(length(ascii_line))
+FROM pixdb_ascii_lines('test/data/images/sample.jpg');
+----
+4	8
+
+query I
+SELECT bool_and(regexp_matches(ascii_line, '^[\x{2800}-\x{28FF}]+$'))
+FROM pixdb_ascii_lines('test/data/images/sample.jpg');
+----
+true
+
+statement ok
+SET pixdb_ascii_dither = true;
+
+statement ok
+SELECT pixdb_ascii('test/data/images/sample.jpg');
+
+statement ok
+RESET pixdb_ascii_dither;
+
+statement ok
+RESET pixdb_ascii_braille;
+
+# Flips reverse the row order.
+statement ok
+CREATE TEMP TABLE normal AS
+SELECT row_number() OVER () AS n, ascii_line FROM pixdb_ascii_lines('duckdb/logo/DuckDB_Logo-stacked.png');
+
+statement ok
+SET pixdb_ascii_flip_y = true;
+
+statement ok
+CREATE TEMP TABLE flipped AS
+SELECT row_number() OVER () AS n, ascii_line FROM pixdb_ascii_lines('duckdb/logo/DuckDB_Logo-stacked.png');
+
+query I
+SELECT bool_and(a.ascii_line = b.ascii_line)
+FROM normal a JOIN flipped b ON a.n = (SELECT max(n) FROM normal) + 1 - b.n;
+----
+true
+
+statement ok
+RESET pixdb_ascii_flip_y;
+
+statement error
+SELECT pixdb_ascii('test/data/images/not-an-image.txt');
+----
+Invalid Input Error: pixdb_ascii could not read
+
+statement error
+SELECT pixdb_ascii('test/data/images/missing.png');
+----
+IO Error
+
+statement error
+SET pixdb_ascii_renderer = 'other';
+----
+Invalid Input Error: pixdb_ascii_renderer must be 'native' or 'converter'

@@ -4,6 +4,9 @@
 
 require pixdb
 
+statement ok
+SET pixdb_ascii_renderer = 'converter';
+
 statement error
 SELECT pixdb_ascii('https://example.com/image.png');
 ----

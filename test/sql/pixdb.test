@@ -176,6 +176,9 @@ statement ok
 RESET pixdb_ascii_width;
 
 statement ok
+SET pixdb_ascii_renderer = 'converter';
+
+statement ok
 SET pixdb_ascii_converter_path = 'echo';
 
 skipif windows
@@ -311,3 +314,6 @@ statement error
 SELECT * FROM pixdb_ascii_lines(NULL);
 ----
 Invalid Input Error: pixdb_ascii_lines image path cannot be NULL
+
+statement ok
+RESET pixdb_ascii_renderer;

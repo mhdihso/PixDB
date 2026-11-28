@@ -137,8 +137,17 @@ DuckDB projection pushdown so it only materializes requested result columns.
 
 ## ASCII image rendering
 
-PixDB uses `ascii-image-converter` as a runtime dependency. On macOS, install
-it with:
+PixDB renders images with a built-in renderer by default. It reads the file
+through DuckDB's file system, decodes JPEG, PNG, GIF (first frame), and BMP, and
+supports every `pixdb_ascii_*` option below. No external program is needed.
+
+To use the external `ascii-image-converter` instead, install it and select it:
+
+```sql
+SET pixdb_ascii_renderer = 'converter';
+```
+
+On macOS:
 
 ```sh
 brew install TheZoraiz/ascii-image-converter/ascii-image-converter
@@ -151,7 +160,9 @@ go install github.com/TheZoraiz/ascii-image-converter@latest
 ```
 
 Configure the renderer with DuckDB settings and call `pixdb_ascii()` with a
-local image path (URLs require `SET pixdb_ascii_allow_urls = true`):
+local image path. The native renderer also reads remote paths through any
+DuckDB file system that is loaded, such as `httpfs`; the converter renderer
+requires `SET pixdb_ascii_allow_urls = true` for URLs:
 
 ```sql
 SET pixdb_ascii_width = 40;
@@ -172,16 +183,18 @@ SELECT ascii_line
 FROM pixdb_ascii_lines('/absolute/path/to/photo.jpg');
 ```
 
-`pixdb_ascii` rejects GIF input with an error, because the converter would play the
-animation endlessly instead of returning a frame.
+The native renderer draws the first frame of a GIF. With the converter renderer,
+`pixdb_ascii` rejects GIF input with an error, because the converter would play
+the animation endlessly instead of returning a frame.
 
 Because the converter is a separate process, DuckDB cannot sandbox it.
-`pixdb_ascii` and `pixdb_ascii_lines` therefore refuse to run when
+With the converter renderer, `pixdb_ascii` and `pixdb_ascii_lines` therefore refuse to run when
 `enable_external_access` is false. In shared deployments, also run
 `SET lock_configuration = true` after configuration so users cannot change
 `pixdb_ascii_converter_path`.
 
-The converter executable defaults to `ascii-image-converter` on `PATH`. Set an
+The settings below that mention the converter apply only when
+`pixdb_ascii_renderer = 'converter'`. The converter executable defaults to `ascii-image-converter` on `PATH`. Set an
 explicit location when necessary:
 
 ```sql
@@ -192,6 +205,7 @@ Available PixDB settings:
 
 | Setting | Default | Purpose |
 | --- | ---: | --- |
+| `pixdb_ascii_renderer` | `native` | `native` or `converter` |
 | `pixdb_ascii_converter_path` | `ascii-image-converter` | Converter executable |
 | `pixdb_ascii_width` | `80` | Output width |
 | `pixdb_ascii_height` | `0` | Output height; zero preserves aspect ratio |
@@ -234,7 +248,7 @@ not grow a second SQL parser, catalog, storage manager, executor, or optimizer.
 ## Third-party components
 
 Image header parsing uses the pinned
-[stb_image](https://github.com/nothings/stb) submodule. ASCII rendering uses
+[stb_image](https://github.com/nothings/stb) submodule. ASCII rendering is built in; the optional converter renderer uses
 [ascii-image-converter](https://github.com/TheZoraiz/ascii-image-converter) as
 a runtime executable.
 

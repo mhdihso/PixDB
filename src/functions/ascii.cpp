@@ -1,5 +1,6 @@
 #include "pixdb/functions/ascii.hpp"
 
+#include "pixdb/image/ascii_render.hpp"
 #include "pixdb/image/metadata.hpp"
 
 #include "duckdb/common/exception.hpp"
@@ -43,6 +44,7 @@ namespace {
 constexpr idx_t MAX_ASCII_OUTPUT_BYTES = 64ULL * 1024ULL * 1024ULL;
 
 struct AsciiSettings {
+	string renderer;
 	string converter_path;
 	uint64_t width;
 	uint64_t height;
@@ -90,6 +92,7 @@ void ValidateSettings(const AsciiSettings &settings);
 
 AsciiSettings ReadSettings(ClientContext &context) {
 	AsciiSettings settings;
+	settings.renderer = StringValue::Get(GetSetting(context, "pixdb_ascii_renderer"));
 	settings.converter_path = StringValue::Get(GetSetting(context, "pixdb_ascii_converter_path"));
 	settings.width = GetSetting(context, "pixdb_ascii_width").GetValue<uint64_t>();
 	settings.height = GetSetting(context, "pixdb_ascii_height").GetValue<uint64_t>();
@@ -110,6 +113,9 @@ AsciiSettings ReadSettings(ClientContext &context) {
 }
 
 void ValidateSettings(const AsciiSettings &settings) {
+	if (settings.renderer != "native" && settings.renderer != "converter") {
+		throw InvalidInputException("pixdb_ascii_renderer must be 'native' or 'converter'");
+	}
 	if (settings.converter_path.empty()) {
 		throw InvalidInputException("pixdb_ascii_converter_path cannot be empty");
 	}
@@ -570,9 +576,31 @@ bool LooksLikeGif(ClientContext &context, const string &image_path) {
 	}
 }
 
+string RenderNative(ClientContext &context, const string &image_path, const AsciiSettings &settings) {
+	AsciiRenderOptions options;
+	options.width = settings.width;
+	options.height = settings.height;
+	options.custom_map = settings.custom_map;
+	options.color = settings.color;
+	options.grayscale = settings.grayscale;
+	options.negative = settings.negative;
+	options.complex = settings.complex;
+	options.braille = settings.braille;
+	options.dither = settings.dither;
+	options.threshold = settings.threshold;
+	options.flip_x = settings.flip_x;
+	options.flip_y = settings.flip_y;
+	auto &fs = FileSystem::GetFileSystem(context);
+	return RenderAsciiImage(fs, image_path, options);
+}
+
 string RunConverter(ClientContext &context, const string &image_path, const AsciiSettings &settings) {
 	if (image_path.empty()) {
 		throw InvalidInputException("pixdb_ascii image path cannot be empty");
+	}
+	// The native renderer reads through DuckDB's file system, so DuckDB's own access controls apply to it.
+	if (settings.renderer == "native") {
+		return RenderNative(context, image_path, settings);
 	}
 	// The converter is an external process that DuckDB cannot sandbox, so honor enable_external_access.
 	if (!Settings::Get<EnableExternalAccessSetting>(DBConfig::GetConfig(context))) {
@@ -652,6 +680,15 @@ void PixdbAsciiLinesFunction(ClientContext &, TableFunctionInput &input, DataChu
 }
 
 // Reject out-of-range values at SET time instead of when a function first runs.
+void ValidateRendererSetting(ClientContext &, SetScope, Value &parameter) {
+	if (!parameter.IsNull()) {
+		auto renderer = StringValue::Get(parameter);
+		if (renderer != "native" && renderer != "converter") {
+			throw InvalidInputException("pixdb_ascii_renderer must be 'native' or 'converter'");
+		}
+	}
+}
+
 void ValidateConverterPathSetting(ClientContext &, SetScope, Value &parameter) {
 	if (!parameter.IsNull() && StringValue::Get(parameter).empty()) {
 		throw InvalidInputException("pixdb_ascii_converter_path cannot be empty");
@@ -685,6 +722,8 @@ void ValidateMapSetting(ClientContext &, SetScope, Value &parameter) {
 
 void RegisterAsciiSettings(ExtensionLoader &loader) {
 	auto &config = DBConfig::GetConfig(loader.GetDatabaseInstance());
+	config.AddExtensionOption("pixdb_ascii_renderer", "ASCII renderer: 'native' or 'converter'", LogicalType::VARCHAR,
+	                          Value("native"), ValidateRendererSetting);
 	config.AddExtensionOption("pixdb_ascii_converter_path", "Path to the ascii-image-converter executable",
 	                          LogicalType::VARCHAR, Value("ascii-image-converter"), ValidateConverterPathSetting);
 	config.AddExtensionOption("pixdb_ascii_width", "ASCII output width in characters", LogicalType::UBIGINT,
