@@ -325,7 +325,8 @@ string RunProcess(ClientContext &context, const vector<string> &arguments, uint6
 		throw InterruptException();
 	}
 	if (timed_out) {
-		throw IOException("ascii-image-converter timed out after %llu ms (see pixdb_ascii_timeout_ms)", timeout_ms);
+		throw IOException("ascii-image-converter timed out after %s ms (see pixdb_ascii_timeout_ms)",
+		                  std::to_string(timeout_ms));
 	}
 	if (output_too_large) {
 		throw InvalidInputException("ascii-image-converter output exceeded 64 MiB");
@@ -501,8 +502,8 @@ string RunProcess(ClientContext &context, vector<string> &arguments, uint64_t ti
 		throw InterruptException();
 	}
 	if (timed_out) {
-		throw IOException("ascii-image-converter timed out after %llu ms (see pixdb_ascii_timeout_ms)",
-		                  static_cast<unsigned long long>(timeout_ms));
+		throw IOException("ascii-image-converter timed out after %s ms (see pixdb_ascii_timeout_ms)",
+		                  std::to_string(timeout_ms));
 	}
 	if (wait_result < 0) {
 		throw IOException("PixDB could not wait for ascii-image-converter: %s", strerror(errno));
