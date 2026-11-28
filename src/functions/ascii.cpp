@@ -9,6 +9,7 @@
 
 #include <array>
 #include <cerrno>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -16,6 +17,9 @@
 #ifdef _WIN32
 #include <windows.h>
 #else
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
 #include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -43,6 +47,7 @@ struct AsciiSettings {
 	bool braille;
 	bool dither;
 	uint64_t threshold;
+	uint64_t timeout_ms;
 	bool flip_x;
 	bool flip_y;
 };
@@ -86,6 +91,7 @@ AsciiSettings ReadSettings(ClientContext &context) {
 	settings.braille = GetSetting(context, "pixdb_ascii_braille").GetValue<bool>();
 	settings.dither = GetSetting(context, "pixdb_ascii_dither").GetValue<bool>();
 	settings.threshold = GetSetting(context, "pixdb_ascii_threshold").GetValue<uint64_t>();
+	settings.timeout_ms = GetSetting(context, "pixdb_ascii_timeout_ms").GetValue<uint64_t>();
 	settings.flip_x = GetSetting(context, "pixdb_ascii_flip_x").GetValue<bool>();
 	settings.flip_y = GetSetting(context, "pixdb_ascii_flip_y").GetValue<bool>();
 	return settings;
@@ -150,6 +156,27 @@ vector<string> BuildArguments(const string &image_path, const AsciiSettings &set
 	return arguments;
 }
 
+using ProcessClock = std::chrono::steady_clock;
+
+struct ProcessDeadline {
+	explicit ProcessDeadline(uint64_t timeout_ms)
+	    : enabled(timeout_ms > 0), deadline(ProcessClock::now() + std::chrono::milliseconds(timeout_ms)) {
+	}
+
+	bool Expired() const {
+		return enabled && ProcessClock::now() >= deadline;
+	}
+
+	bool enabled;
+	ProcessClock::time_point deadline;
+};
+
+constexpr int PROCESS_POLL_INTERVAL_MS = 50;
+
+string FailureDetail(const string &standard_output, const string &standard_error) {
+	return standard_error.empty() ? standard_output : standard_error;
+}
+
 #ifdef _WIN32
 string QuoteWindowsArgument(const string &argument) {
 	string result = "\"";
@@ -173,21 +200,67 @@ string QuoteWindowsArgument(const string &argument) {
 	return result;
 }
 
-string RunProcess(const vector<string> &arguments) {
+struct WindowsPipe {
+	HANDLE read_handle = nullptr;
+	HANDLE write_handle = nullptr;
+
+	~WindowsPipe() {
+		if (read_handle) {
+			CloseHandle(read_handle);
+		}
+		if (write_handle) {
+			CloseHandle(write_handle);
+		}
+	}
+
+	void CloseWrite() {
+		if (write_handle) {
+			CloseHandle(write_handle);
+			write_handle = nullptr;
+		}
+	}
+};
+
+void CreateWindowsPipe(WindowsPipe &pipe) {
 	SECURITY_ATTRIBUTES security_attributes {};
 	security_attributes.nLength = sizeof(SECURITY_ATTRIBUTES);
 	security_attributes.bInheritHandle = TRUE;
-	HANDLE read_handle = nullptr;
-	HANDLE write_handle = nullptr;
-	if (!CreatePipe(&read_handle, &write_handle, &security_attributes, 0)) {
+	if (!CreatePipe(&pipe.read_handle, &pipe.write_handle, &security_attributes, 0)) {
 		throw IOException("PixDB could not create a converter output pipe (%d)", GetLastError());
 	}
-	if (!SetHandleInformation(read_handle, HANDLE_FLAG_INHERIT, 0)) {
-		auto error = GetLastError();
-		CloseHandle(read_handle);
-		CloseHandle(write_handle);
-		throw IOException("PixDB could not configure the converter output pipe (%d)", error);
+	if (!SetHandleInformation(pipe.read_handle, HANDLE_FLAG_INHERIT, 0)) {
+		throw IOException("PixDB could not configure the converter output pipe (%d)", GetLastError());
 	}
+}
+
+// Drains whatever is currently available without blocking. Returns false once the pipe is closed.
+bool DrainWindowsPipe(HANDLE handle, string &output, bool &too_large) {
+	std::array<char, 4096> buffer;
+	while (true) {
+		DWORD available = 0;
+		if (!PeekNamedPipe(handle, nullptr, 0, nullptr, &available, nullptr)) {
+			return false;
+		}
+		if (available == 0) {
+			return true;
+		}
+		DWORD bytes_read = 0;
+		if (!ReadFile(handle, buffer.data(), static_cast<DWORD>(buffer.size()), &bytes_read, nullptr) ||
+		    bytes_read == 0) {
+			return false;
+		}
+		if (!too_large) {
+			output.append(buffer.data(), bytes_read);
+			too_large = output.size() > MAX_ASCII_OUTPUT_BYTES;
+		}
+	}
+}
+
+string RunProcess(ClientContext &context, const vector<string> &arguments, uint64_t timeout_ms) {
+	WindowsPipe standard_output;
+	WindowsPipe standard_error;
+	CreateWindowsPipe(standard_output);
+	CreateWindowsPipe(standard_error);
 
 	string command_line;
 	for (const auto &argument : arguments) {
@@ -203,71 +276,140 @@ string RunProcess(const vector<string> &arguments) {
 	startup_info.cb = sizeof(STARTUPINFOA);
 	startup_info.dwFlags = STARTF_USESTDHANDLES;
 	startup_info.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
-	startup_info.hStdOutput = write_handle;
-	startup_info.hStdError = write_handle;
+	startup_info.hStdOutput = standard_output.write_handle;
+	startup_info.hStdError = standard_error.write_handle;
 	PROCESS_INFORMATION process_info {};
 	if (!CreateProcessA(arguments[0].c_str(), mutable_command.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr,
 	                    nullptr, &startup_info, &process_info)) {
-		auto error = GetLastError();
-		CloseHandle(read_handle);
-		CloseHandle(write_handle);
-		throw IOException("PixDB could not start ascii-image-converter (%d)", error);
+		throw IOException("PixDB could not start ascii-image-converter (%d)", GetLastError());
 	}
-	CloseHandle(write_handle);
+	standard_output.CloseWrite();
+	standard_error.CloseWrite();
 
 	string output;
+	string error_output;
 	bool output_too_large = false;
-	std::array<char, 4096> buffer;
-	DWORD bytes_read = 0;
-	while (ReadFile(read_handle, buffer.data(), static_cast<DWORD>(buffer.size()), &bytes_read, nullptr) &&
-	       bytes_read > 0) {
-		if (!output_too_large) {
-			output.append(buffer.data(), bytes_read);
-			output_too_large = output.size() > MAX_ASCII_OUTPUT_BYTES;
+	bool error_too_large = false;
+	bool timed_out = false;
+	bool interrupted = false;
+	ProcessDeadline deadline(timeout_ms);
+	while (true) {
+		auto output_open = DrainWindowsPipe(standard_output.read_handle, output, output_too_large);
+		auto error_open = DrainWindowsPipe(standard_error.read_handle, error_output, error_too_large);
+		if (!output_open && !error_open) {
+			break;
 		}
+		if (context.IsInterrupted()) {
+			interrupted = true;
+			break;
+		}
+		if (deadline.Expired()) {
+			timed_out = true;
+			break;
+		}
+		Sleep(PROCESS_POLL_INTERVAL_MS);
 	}
-	CloseHandle(read_handle);
+	if (timed_out || interrupted) {
+		TerminateProcess(process_info.hProcess, 1);
+	}
 	WaitForSingleObject(process_info.hProcess, INFINITE);
 	DWORD exit_code = 1;
 	GetExitCodeProcess(process_info.hProcess, &exit_code);
 	CloseHandle(process_info.hThread);
 	CloseHandle(process_info.hProcess);
+	if (interrupted) {
+		throw InterruptException();
+	}
+	if (timed_out) {
+		throw IOException("ascii-image-converter timed out after %s ms (see pixdb_ascii_timeout_ms)",
+		                  std::to_string(timeout_ms));
+	}
 	if (output_too_large) {
 		throw InvalidInputException("ascii-image-converter output exceeded 64 MiB");
 	}
 	if (exit_code != 0) {
-		throw IOException("ascii-image-converter failed with exit code %d: %s", exit_code, output);
+		throw IOException("ascii-image-converter failed with exit code %d: %s", exit_code,
+		                  FailureDetail(output, error_output));
 	}
 	return output;
 }
 #else
-string RunProcess(vector<string> &arguments) {
-	int pipe_handles[2];
-	if (pipe(pipe_handles) != 0) {
+struct PosixPipe {
+	int read_fd = -1;
+	int write_fd = -1;
+
+	~PosixPipe() {
+		CloseRead();
+		CloseWrite();
+	}
+
+	void CloseRead() {
+		if (read_fd >= 0) {
+			close(read_fd);
+			read_fd = -1;
+		}
+	}
+
+	void CloseWrite() {
+		if (write_fd >= 0) {
+			close(write_fd);
+			write_fd = -1;
+		}
+	}
+};
+
+void CreatePosixPipe(PosixPipe &pipe_pair) {
+	int handles[2];
+	if (pipe(handles) != 0) {
 		throw IOException("PixDB could not create a converter output pipe: %s", strerror(errno));
 	}
+	pipe_pair.read_fd = handles[0];
+	pipe_pair.write_fd = handles[1];
+	// Keep the descriptors out of unrelated child processes. dup2 into stdout/stderr clears the flag in the child.
+	fcntl(handles[0], F_SETFD, FD_CLOEXEC);
+	fcntl(handles[1], F_SETFD, FD_CLOEXEC);
+}
+
+// Reads one chunk from a pipe. Returns false at end of file or on error.
+bool ReadPipeChunk(int fd, string &output, bool &too_large, int &read_error) {
+	std::array<char, 4096> buffer;
+	ssize_t bytes_read;
+	do {
+		bytes_read = read(fd, buffer.data(), buffer.size());
+	} while (bytes_read < 0 && errno == EINTR);
+	if (bytes_read < 0) {
+		read_error = errno;
+		return false;
+	}
+	if (bytes_read == 0) {
+		return false;
+	}
+	if (!too_large) {
+		output.append(buffer.data(), static_cast<idx_t>(bytes_read));
+		too_large = output.size() > MAX_ASCII_OUTPUT_BYTES;
+	}
+	return true;
+}
+
+string RunProcess(ClientContext &context, vector<string> &arguments, uint64_t timeout_ms) {
+	PosixPipe standard_output;
+	PosixPipe standard_error;
+	CreatePosixPipe(standard_output);
+	CreatePosixPipe(standard_error);
 
 	posix_spawn_file_actions_t actions;
 	auto action_status = posix_spawn_file_actions_init(&actions);
 	auto actions_initialized = action_status == 0;
 	if (action_status == 0) {
-		action_status = posix_spawn_file_actions_adddup2(&actions, pipe_handles[1], STDOUT_FILENO);
+		action_status = posix_spawn_file_actions_adddup2(&actions, standard_output.write_fd, STDOUT_FILENO);
 	}
 	if (action_status == 0) {
-		action_status = posix_spawn_file_actions_adddup2(&actions, pipe_handles[1], STDERR_FILENO);
-	}
-	if (action_status == 0) {
-		action_status = posix_spawn_file_actions_addclose(&actions, pipe_handles[0]);
-	}
-	if (action_status == 0) {
-		action_status = posix_spawn_file_actions_addclose(&actions, pipe_handles[1]);
+		action_status = posix_spawn_file_actions_adddup2(&actions, standard_error.write_fd, STDERR_FILENO);
 	}
 	if (action_status != 0) {
 		if (actions_initialized) {
 			posix_spawn_file_actions_destroy(&actions);
 		}
-		close(pipe_handles[0]);
-		close(pipe_handles[1]);
 		throw IOException("PixDB could not configure the converter process: %s", strerror(action_status));
 	}
 
@@ -282,40 +424,83 @@ string RunProcess(vector<string> &arguments) {
 	auto spawn_status =
 	    posix_spawnp(&process_id, arguments[0].c_str(), &actions, nullptr, argument_pointers.data(), environ);
 	posix_spawn_file_actions_destroy(&actions);
-	close(pipe_handles[1]);
 	if (spawn_status != 0) {
-		close(pipe_handles[0]);
 		throw IOException("PixDB could not start ascii-image-converter: %s", strerror(spawn_status));
 	}
+	standard_output.CloseWrite();
+	standard_error.CloseWrite();
 
 	string output;
+	string error_output;
 	bool output_too_large = false;
-	std::array<char, 4096> buffer;
-	ssize_t bytes_read;
+	bool error_too_large = false;
+	bool timed_out = false;
+	bool interrupted = false;
 	int read_error = 0;
-	do {
-		bytes_read = read(pipe_handles[0], buffer.data(), buffer.size());
-		if (bytes_read < 0 && errno == EINTR) {
-			continue;
-		}
-		if (bytes_read <= 0) {
-			if (bytes_read < 0) {
-				read_error = errno;
-			}
+	ProcessDeadline deadline(timeout_ms);
+	while (standard_output.read_fd >= 0 || standard_error.read_fd >= 0) {
+		if (context.IsInterrupted()) {
+			interrupted = true;
 			break;
 		}
-		if (!output_too_large) {
-			output.append(buffer.data(), static_cast<idx_t>(bytes_read));
-			output_too_large = output.size() > MAX_ASCII_OUTPUT_BYTES;
+		if (deadline.Expired()) {
+			timed_out = true;
+			break;
 		}
-	} while (true);
-	close(pipe_handles[0]);
+		struct pollfd poll_fds[2];
+		nfds_t poll_count = 0;
+		int output_slot = -1;
+		int error_slot = -1;
+		if (standard_output.read_fd >= 0) {
+			output_slot = static_cast<int>(poll_count);
+			poll_fds[poll_count++] = {standard_output.read_fd, POLLIN, 0};
+		}
+		if (standard_error.read_fd >= 0) {
+			error_slot = static_cast<int>(poll_count);
+			poll_fds[poll_count++] = {standard_error.read_fd, POLLIN, 0};
+		}
+		auto poll_result = poll(poll_fds, poll_count, PROCESS_POLL_INTERVAL_MS);
+		if (poll_result < 0) {
+			if (errno == EINTR) {
+				continue;
+			}
+			read_error = errno;
+			break;
+		}
+		if (poll_result == 0) {
+			continue;
+		}
+		// POLLHUP without POLLIN means the write end closed; read() then reports end of file.
+		if (output_slot >= 0 && poll_fds[output_slot].revents != 0 &&
+		    !ReadPipeChunk(standard_output.read_fd, output, output_too_large, read_error)) {
+			standard_output.CloseRead();
+		}
+		if (error_slot >= 0 && poll_fds[error_slot].revents != 0 &&
+		    !ReadPipeChunk(standard_error.read_fd, error_output, error_too_large, read_error)) {
+			standard_error.CloseRead();
+		}
+		if (read_error != 0) {
+			break;
+		}
+	}
+	standard_output.CloseRead();
+	standard_error.CloseRead();
 
+	if (timed_out || interrupted || read_error != 0) {
+		kill(process_id, SIGKILL);
+	}
 	int status = 0;
 	pid_t wait_result;
 	do {
 		wait_result = waitpid(process_id, &status, 0);
 	} while (wait_result < 0 && errno == EINTR);
+	if (interrupted) {
+		throw InterruptException();
+	}
+	if (timed_out) {
+		throw IOException("ascii-image-converter timed out after %s ms (see pixdb_ascii_timeout_ms)",
+		                  std::to_string(timeout_ms));
+	}
 	if (wait_result < 0) {
 		throw IOException("PixDB could not wait for ascii-image-converter: %s", strerror(errno));
 	}
@@ -327,19 +512,20 @@ string RunProcess(vector<string> &arguments) {
 	}
 	if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
 		auto exit_code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
-		throw IOException("ascii-image-converter failed with exit code %d: %s", exit_code, output);
+		throw IOException("ascii-image-converter failed with exit code %d: %s", exit_code,
+		                  FailureDetail(output, error_output));
 	}
 	return output;
 }
 #endif
 
-string RunConverter(const string &image_path, const AsciiSettings &settings) {
+string RunConverter(ClientContext &context, const string &image_path, const AsciiSettings &settings) {
 	if (image_path.empty()) {
 		throw InvalidInputException("pixdb_ascii image path cannot be empty");
 	}
 	ValidateSettings(settings);
 	auto arguments = BuildArguments(image_path, settings);
-	return RunProcess(arguments);
+	return RunProcess(context, arguments, settings.timeout_ms);
 }
 
 vector<string> SplitAsciiLines(const string &output) {
@@ -362,10 +548,11 @@ vector<string> SplitAsciiLines(const string &output) {
 }
 
 void PixdbAsciiScalarFunction(DataChunk &args, ExpressionState &state, Vector &result) {
-	auto settings = ReadSettings(state.GetContext());
+	auto &context = state.GetContext();
+	auto settings = ReadSettings(context);
 	auto &path_vector = args.data[0];
 	UnaryExecutor::Execute<string_t, string_t>(path_vector, result, args.size(), [&](string_t path) {
-		auto output = RunConverter(path.GetString(), settings);
+		auto output = RunConverter(context, path.GetString(), settings);
 		return StringVector::AddString(result, output);
 	});
 }
@@ -386,10 +573,10 @@ unique_ptr<FunctionData> PixdbAsciiLinesBind(ClientContext &context, TableFuncti
 	return make_uniq<AsciiLinesBindData>(std::move(image_path), std::move(settings));
 }
 
-unique_ptr<GlobalTableFunctionState> PixdbAsciiLinesInit(ClientContext &, TableFunctionInitInput &input) {
+unique_ptr<GlobalTableFunctionState> PixdbAsciiLinesInit(ClientContext &context, TableFunctionInitInput &input) {
 	auto &bind_data = input.bind_data->Cast<AsciiLinesBindData>();
 	auto result = make_uniq<AsciiLinesGlobalState>();
-	result->lines = SplitAsciiLines(RunConverter(bind_data.image_path, bind_data.settings));
+	result->lines = SplitAsciiLines(RunConverter(context, bind_data.image_path, bind_data.settings));
 	return std::move(result);
 }
 
@@ -427,6 +614,9 @@ void RegisterAsciiSettings(ExtensionLoader &loader) {
 	                          Value(false));
 	config.AddExtensionOption("pixdb_ascii_threshold", "Braille threshold from zero to 255", LogicalType::UBIGINT,
 	                          Value::UBIGINT(128));
+	config.AddExtensionOption("pixdb_ascii_timeout_ms",
+	                          "Maximum converter run time in milliseconds; zero disables the timeout",
+	                          LogicalType::UBIGINT, Value::UBIGINT(30000));
 	config.AddExtensionOption("pixdb_ascii_flip_x", "Flip ASCII output horizontally", LogicalType::BOOLEAN,
 	                          Value(false));
 	config.AddExtensionOption("pixdb_ascii_flip_y", "Flip ASCII output vertically", LogicalType::BOOLEAN, Value(false));
