@@ -28,14 +28,15 @@ enum ImageColumn : column_t {
 };
 
 struct ImagesBindData : public TableFunctionData {
-	vector<OpenFileInfo> files;
+	vector<string> sources;
 	bool ignore_errors = false;
-	// Whether each file was selected by a glob or directory scan, so stray non-images can be skipped silently.
-	vector<bool> file_from_glob;
 };
 
 struct ImagesGlobalState : public GlobalTableFunctionState {
 	vector<ColumnIndex> column_ids;
+	vector<OpenFileInfo> files;
+	// Whether each file was selected by a glob or directory scan, so stray non-images can be skipped silently.
+	vector<bool> file_from_glob;
 	idx_t file_offset = 0;
 
 	idx_t MaxThreads() const override {
@@ -92,19 +93,9 @@ vector<string> ReadSources(const Value &input) {
 	return sources;
 }
 
-unique_ptr<FunctionData> ImagesBind(ClientContext &context, TableFunctionBindInput &input,
-                                    vector<LogicalType> &return_types, vector<string> &names) {
-	auto sources = ReadSources(input.inputs[0]);
-
-	auto result = make_uniq<ImagesBindData>();
-	auto ignore_entry = input.named_parameters.find("ignore_errors");
-	if (ignore_entry != input.named_parameters.end()) {
-		if (ignore_entry->second.IsNull()) {
-			throw BinderException("pixdb_images ignore_errors cannot be NULL");
-		}
-		result->ignore_errors = BooleanValue::Get(ignore_entry->second);
-	}
-
+// Expands sources at execution time, so prepared statements and re-run queries see the current files.
+void ResolveSources(ClientContext &context, const vector<string> &sources, vector<OpenFileInfo> &files,
+                    vector<bool> &file_from_glob) {
 	auto &fs = FileSystem::GetFileSystem(context);
 	for (const auto &source : sources) {
 		auto source_has_glob = FileSystem::HasGlob(source);
@@ -131,29 +122,44 @@ unique_ptr<FunctionData> ImagesBind(ClientContext &context, TableFunctionBindInp
 			if (fs.DirectoryExists(match.path)) {
 				continue;
 			}
-			result->files.push_back(std::move(match));
-			result->file_from_glob.push_back(source_has_glob);
+			files.push_back(std::move(match));
+			file_from_glob.push_back(source_has_glob);
 		}
 	}
 	// Sort files together with their glob flag so ordering stays deterministic.
-	vector<idx_t> order(result->files.size());
+	vector<idx_t> order(files.size());
 	for (idx_t index = 0; index < order.size(); index++) {
 		order[index] = index;
 	}
-	sort(order.begin(), order.end(),
-	     [&](idx_t left, idx_t right) { return result->files[left].path < result->files[right].path; });
+	sort(order.begin(), order.end(), [&](idx_t left, idx_t right) { return files[left].path < files[right].path; });
 	vector<OpenFileInfo> sorted_files;
 	vector<bool> sorted_flags;
 	set<string> seen;
 	for (auto index : order) {
-		if (!seen.insert(result->files[index].path).second) {
+		if (!seen.insert(files[index].path).second) {
 			continue; // the same file selected by two sources appears once
 		}
-		sorted_files.push_back(std::move(result->files[index]));
-		sorted_flags.push_back(result->file_from_glob[index]);
+		sorted_files.push_back(std::move(files[index]));
+		sorted_flags.push_back(file_from_glob[index]);
 	}
-	result->files = std::move(sorted_files);
-	result->file_from_glob = std::move(sorted_flags);
+	files = std::move(sorted_files);
+	file_from_glob = std::move(sorted_flags);
+}
+
+unique_ptr<FunctionData> ImagesBind(ClientContext &context, TableFunctionBindInput &input,
+                                    vector<LogicalType> &return_types, vector<string> &names) {
+	auto sources = ReadSources(input.inputs[0]);
+
+	auto result = make_uniq<ImagesBindData>();
+	auto ignore_entry = input.named_parameters.find("ignore_errors");
+	if (ignore_entry != input.named_parameters.end()) {
+		if (ignore_entry->second.IsNull()) {
+			throw BinderException("pixdb_images ignore_errors cannot be NULL");
+		}
+		result->ignore_errors = BooleanValue::Get(ignore_entry->second);
+	}
+
+	result->sources = std::move(sources);
 
 	names.emplace_back("filename");
 	return_types.emplace_back(LogicalType::VARCHAR);
@@ -174,9 +180,11 @@ unique_ptr<FunctionData> ImagesBind(ClientContext &context, TableFunctionBindInp
 	return std::move(result);
 }
 
-unique_ptr<GlobalTableFunctionState> ImagesInit(ClientContext &, TableFunctionInitInput &input) {
+unique_ptr<GlobalTableFunctionState> ImagesInit(ClientContext &context, TableFunctionInitInput &input) {
+	auto &bind_data = input.bind_data->Cast<ImagesBindData>();
 	auto result = make_uniq<ImagesGlobalState>();
 	result->column_ids = input.column_indexes;
+	ResolveSources(context, bind_data.sources, result->files, result->file_from_glob);
 	return std::move(result);
 }
 
@@ -195,35 +203,36 @@ void WriteImageRow(ClientContext &context, const ImagesGlobalState &state, const
 		if (column_id == COLUMN_IDENTIFIER_ROW_ID) {
 			continue;
 		}
+		auto &column_vector = output.data[output_column];
 		switch (column_id) {
 		case IMAGE_COLUMN_FILENAME:
-			output.SetValue(output_column, output_row, Value(file.path));
+			FlatVector::GetData<string_t>(column_vector)[output_row] = StringVector::AddString(column_vector, file.path);
 			break;
 		case IMAGE_COLUMN_FORMAT:
-			output.SetValue(output_column, output_row, Value(metadata.format));
+			FlatVector::GetData<string_t>(column_vector)[output_row] = StringVector::AddString(column_vector, metadata.format);
 			break;
 		case IMAGE_COLUMN_WIDTH:
-			output.SetValue(output_column, output_row, Value::UINTEGER(metadata.width));
+			FlatVector::GetData<uint32_t>(column_vector)[output_row] = metadata.width;
 			break;
 		case IMAGE_COLUMN_HEIGHT:
-			output.SetValue(output_column, output_row, Value::UINTEGER(metadata.height));
+			FlatVector::GetData<uint32_t>(column_vector)[output_row] = metadata.height;
 			break;
 		case IMAGE_COLUMN_CHANNELS:
-			output.SetValue(output_column, output_row, Value::UTINYINT(metadata.channels));
+			FlatVector::GetData<uint8_t>(column_vector)[output_row] = metadata.channels;
 			break;
 		case IMAGE_COLUMN_HAS_ALPHA:
-			output.SetValue(output_column, output_row, Value::BOOLEAN(metadata.has_alpha));
+			FlatVector::GetData<bool>(column_vector)[output_row] = metadata.has_alpha;
 			break;
 		case IMAGE_COLUMN_SIZE:
-			output.SetValue(output_column, output_row, Value::UBIGINT(handle->GetFileSize()));
+			FlatVector::GetData<uint64_t>(column_vector)[output_row] = handle->GetFileSize();
 			break;
 		case IMAGE_COLUMN_LAST_MODIFIED: {
 			try {
-				output.SetValue(output_column, output_row, Value::TIMESTAMP(fs.GetLastModifiedTime(*handle)));
+				FlatVector::GetData<timestamp_t>(column_vector)[output_row] = fs.GetLastModifiedTime(*handle);
 			} catch (std::exception &exception) {
 				ErrorData error(exception);
 				if (error.Type() == ExceptionType::NOT_IMPLEMENTED || error.Type() == ExceptionType::CONVERSION) {
-					FlatVector::SetNull(output.data[output_column], output_row, true);
+					FlatVector::SetNull(column_vector, output_row, true);
 				} else {
 					throw;
 				}
@@ -241,9 +250,9 @@ void ImagesFunction(ClientContext &context, TableFunctionInput &input, DataChunk
 	auto &state = input.global_state->Cast<ImagesGlobalState>();
 	idx_t output_count = 0;
 
-	while (state.file_offset < bind_data.files.size() && output_count < STANDARD_VECTOR_SIZE) {
+	while (state.file_offset < state.files.size() && output_count < STANDARD_VECTOR_SIZE) {
 		auto file_index = state.file_offset++;
-		auto &file = bind_data.files[file_index];
+		auto &file = state.files[file_index];
 		try {
 			WriteImageRow(context, state, file, output_count, output);
 			output_count++;
@@ -253,7 +262,7 @@ void ImagesFunction(ClientContext &context, TableFunctionInput &input, DataChunk
 				throw;
 			}
 			if (bind_data.ignore_errors ||
-			    (bind_data.file_from_glob[file_index] && !HasSupportedImageExtension(file.path))) {
+			    (state.file_from_glob[file_index] && !HasSupportedImageExtension(file.path))) {
 				continue;
 			}
 			throw InvalidInputException("pixdb_images failed for '%s': %s", file.path, error.RawMessage());
