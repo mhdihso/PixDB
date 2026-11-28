@@ -61,6 +61,86 @@ bool StartsWith(const std::array<uint8_t, 16> &header, idx_t bytes_read, const u
 	return bytes_read >= signature_size && memcmp(header.data(), signature, signature_size) == 0;
 }
 
+// Reads exactly `size` bytes or reports failure.
+bool ReadExact(FileHandle &handle, uint8_t *data, idx_t size) {
+	idx_t total = 0;
+	while (total < size) {
+		auto bytes_read = handle.Read(data + total, size - total);
+		if (bytes_read <= 0) {
+			return false;
+		}
+		total += static_cast<idx_t>(bytes_read);
+	}
+	return true;
+}
+
+// Skips a chain of GIF data sub-blocks, each prefixed by its length, up to the zero-length terminator.
+bool SkipGifSubBlocks(FileHandle &handle) {
+	while (true) {
+		uint8_t length = 0;
+		if (!ReadExact(handle, &length, 1)) {
+			return false;
+		}
+		if (length == 0) {
+			return true;
+		}
+		handle.Seek(handle.SeekPosition() + length);
+	}
+}
+
+// stb always reports four channels for GIF, so inspect the file for a transparent color in any frame.
+bool GifHasTransparency(FileHandle &handle) {
+	std::array<uint8_t, 13> screen {};
+	handle.Reset();
+	if (!ReadExact(handle, screen.data(), screen.size())) {
+		return false;
+	}
+	if (screen[10] & 0x80) {
+		handle.Seek(handle.SeekPosition() + 3ULL * (1ULL << ((screen[10] & 0x07) + 1)));
+	}
+	while (true) {
+		uint8_t block = 0;
+		if (!ReadExact(handle, &block, 1)) {
+			return false;
+		}
+		if (block == 0x21) { // extension
+			uint8_t label = 0;
+			uint8_t length = 0;
+			if (!ReadExact(handle, &label, 1) || !ReadExact(handle, &length, 1)) {
+				return false;
+			}
+			if (label == 0xF9 && length >= 1) { // graphic control extension
+				std::array<uint8_t, 255> body {};
+				if (!ReadExact(handle, body.data(), length)) {
+					return false;
+				}
+				if (body[0] & 0x01) {
+					return true;
+				}
+			} else {
+				handle.Seek(handle.SeekPosition() + length);
+			}
+			if (!SkipGifSubBlocks(handle)) {
+				return false;
+			}
+		} else if (block == 0x2C) { // image descriptor
+			std::array<uint8_t, 9> descriptor {};
+			if (!ReadExact(handle, descriptor.data(), descriptor.size())) {
+				return false;
+			}
+			if (descriptor[8] & 0x80) {
+				handle.Seek(handle.SeekPosition() + 3ULL * (1ULL << ((descriptor[8] & 0x07) + 1)));
+			}
+			uint8_t minimum_code_size = 0;
+			if (!ReadExact(handle, &minimum_code_size, 1) || !SkipGifSubBlocks(handle)) {
+				return false;
+			}
+		} else {
+			return false; // trailer (0x3B) or malformed data
+		}
+	}
+}
+
 } // namespace
 
 string DetectImageFormat(FileHandle &handle) {
@@ -111,6 +191,10 @@ ImageMetadata ReadImageMetadata(FileHandle &handle, string format) {
 	if (width <= 0 || normalized_height <= 0 || channels <= 0 || channels > 4) {
 		throw InvalidInputException("invalid %s image metadata (width=%d, height=%d, channels=%d)", format, width,
 		                            height, channels);
+	}
+
+	if (format == "gif") {
+		channels = GifHasTransparency(handle) ? 4 : 3;
 	}
 
 	ImageMetadata result;
