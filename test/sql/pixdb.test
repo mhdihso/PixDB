@@ -240,3 +240,18 @@ query I
 SELECT current_setting('pixdb_ascii_timeout_ms');
 ----
 30000
+
+statement error
+SELECT pixdb_ascii('test/data/images/sample.gif');
+----
+Invalid Input Error: pixdb_ascii does not support GIF input
+
+statement error
+SELECT * FROM pixdb_ascii_lines('test/data/images/sample.gif');
+----
+Invalid Input Error: pixdb_ascii does not support GIF input
+
+statement error
+SELECT pixdb_ascii('https://example.com/animation.GIF?size=small');
+----
+Invalid Input Error: pixdb_ascii does not support GIF input
