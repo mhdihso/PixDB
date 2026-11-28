@@ -323,3 +323,41 @@ statement error
 SELECT * FROM pixdb_images('test/data/exif/fake.bmp');
 ----
 Invalid Input Error: pixdb_images failed for 'test/data/exif/fake.bmp': unsupported image format
+
+# Average brightness
+query I
+SELECT pixdb_brightness('test/data/images/sample.jpg') BETWEEN 0 AND 1;
+----
+true
+
+query I
+SELECT pixdb_brightness(NULL::VARCHAR) IS NULL;
+----
+true
+
+query I
+SELECT pixdb_brightness('test/data/images/sample.bmp') BETWEEN 0 AND 1;
+----
+true
+
+# A colored logo is not a white image.
+query I
+SELECT pixdb_brightness('duckdb/logo/DuckDB_Logo-stacked.png') < 0.9;
+----
+true
+
+query I
+SELECT pixdb_brightness(filename) BETWEEN 0 AND 1
+FROM pixdb_images('test/data/images/sample.jpg');
+----
+true
+
+statement error
+SELECT pixdb_brightness('test/data/images/not-an-image.txt');
+----
+Invalid Input Error: pixdb_brightness could not read
+
+statement error
+SELECT pixdb_brightness('test/data/images/missing.png');
+----
+IO Error
