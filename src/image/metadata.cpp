@@ -198,7 +198,7 @@ uint8_t ParseExifOrientation(const std::vector<uint8_t> &exif) {
 
 // Walks JPEG marker segments looking for the EXIF APP1 block.
 uint8_t ReadJpegOrientation(FileHandle &handle) {
-	constexpr idx_t MAX_EXIF_SEGMENT_BYTES = 64 * 1024;
+	constexpr idx_t MAX_EXIF_SEGMENT_BYTES = 64ULL * 1024ULL;
 	handle.Reset();
 	std::array<uint8_t, 2> marker {};
 	if (!ReadExact(handle, marker.data(), 2) || marker[0] != 0xFF || marker[1] != 0xD8) {
