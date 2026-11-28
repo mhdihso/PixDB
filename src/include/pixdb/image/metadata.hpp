@@ -11,6 +11,8 @@ struct ImageMetadata {
 	uint32_t height;
 	uint8_t channels;
 	bool has_alpha;
+	// EXIF orientation (1-8) for JPEG files that declare one; zero when absent.
+	uint8_t orientation = 0;
 };
 
 // Returns an empty string when the file does not have a supported image signature.

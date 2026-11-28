@@ -50,12 +50,12 @@ FROM pixdb_images('duckdb/logo/*.png');
 ----
 4	770	1000	1
 
-query TTTTTTTT
+query TTTTTTTTT
 SELECT typeof(filename), typeof(format), typeof(width), typeof(height),
-       typeof(channels), typeof(has_alpha), typeof(size), typeof(last_modified)
+       typeof(channels), typeof(has_alpha), typeof(size), typeof(last_modified), typeof(orientation)
 FROM pixdb_images('duckdb/logo/DuckDB_Logo-stacked.png');
 ----
-VARCHAR	VARCHAR	UINTEGER	UINTEGER	UTINYINT	BOOLEAN	UBIGINT	TIMESTAMP
+VARCHAR	VARCHAR	UINTEGER	UINTEGER	UTINYINT	BOOLEAN	UBIGINT	TIMESTAMP	UTINYINT
 
 query I
 SELECT count(*)
@@ -292,3 +292,34 @@ SELECT count(*) FROM pixdb_images('test/data/images/sample.jpg') s, (SELECT pixd
 WHERE s.width = t.i.width;
 ----
 1
+
+# EXIF orientation (little- and big-endian EXIF blocks); out-of-range values are ignored
+query TI
+SELECT replace(filename, 'test/data/exif/', ''), orientation
+FROM pixdb_images('test/data/exif/*.jpg')
+ORDER BY filename;
+----
+orientation3_be.jpg	3
+orientation6.jpg	6
+orientation9.jpg	NULL
+
+query I
+SELECT orientation IS NULL FROM pixdb_images('test/data/images/sample.jpg');
+----
+true
+
+query I
+SELECT pixdb_image_info('test/data/exif/orientation6.jpg').orientation;
+----
+6
+
+# Text that merely starts with "BM" is not a bitmap
+query I
+SELECT count(*) FROM pixdb_images('test/data/images/fake-bm.txt', ignore_errors = true);
+----
+0
+
+statement error
+SELECT * FROM pixdb_images('test/data/exif/fake.bmp');
+----
+Invalid Input Error: pixdb_images failed for 'test/data/exif/fake.bmp': unsupported image format

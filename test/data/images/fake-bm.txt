@@ -1,0 +1,1 @@
+BM is not a bitmap, just text that starts with the letters BM.

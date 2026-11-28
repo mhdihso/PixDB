@@ -24,7 +24,8 @@ enum ImageColumn : column_t {
 	IMAGE_COLUMN_CHANNELS = 4,
 	IMAGE_COLUMN_HAS_ALPHA = 5,
 	IMAGE_COLUMN_SIZE = 6,
-	IMAGE_COLUMN_LAST_MODIFIED = 7
+	IMAGE_COLUMN_LAST_MODIFIED = 7,
+	IMAGE_COLUMN_ORIENTATION = 8
 };
 
 struct ImagesBindData : public TableFunctionData {
@@ -177,6 +178,8 @@ unique_ptr<FunctionData> ImagesBind(ClientContext &context, TableFunctionBindInp
 	return_types.emplace_back(LogicalType::UBIGINT);
 	names.emplace_back("last_modified");
 	return_types.emplace_back(LogicalType::TIMESTAMP);
+	names.emplace_back("orientation");
+	return_types.emplace_back(LogicalType::UTINYINT);
 	return std::move(result);
 }
 
@@ -241,6 +244,13 @@ void WriteImageRow(ClientContext &context, const ImagesGlobalState &state, const
 			}
 			break;
 		}
+		case IMAGE_COLUMN_ORIENTATION:
+			if (metadata.orientation == 0) {
+				FlatVector::SetNull(column_vector, output_row, true);
+			} else {
+				FlatVector::GetData<uint8_t>(column_vector)[output_row] = metadata.orientation;
+			}
+			break;
 		default:
 			throw InternalException("Unsupported pixdb_images column index");
 		}

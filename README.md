@@ -99,6 +99,7 @@ The returned columns are:
 | `has_alpha` | `BOOLEAN` | Whether the decoded channel layout has alpha |
 | `size` | `UBIGINT` | File size in bytes |
 | `last_modified` | `TIMESTAMP` | Filesystem modification timestamp |
+| `orientation` | `UTINYINT` | EXIF orientation 1-8 for JPEGs that declare one, else `NULL` |
 
 Use normal DuckDB SQL to filter, aggregate, and materialize the results:
 
@@ -148,7 +149,8 @@ FROM pixdb_images('/photos/**/*', ignore_errors = true);
 
 A directory path scans every file below it, like `dir/**`. Directories that match a
 glob are never treated as images. An unmatched glob returns zero rows; an unmatched exact path is an error. The
-first version is intentionally local-filesystem-only. Image headers are parsed
+first version is intentionally local-filesystem-only. `width` and `height` are the encoded dimensions; for orientations 5-8 the displayed
+image has them swapped. Image headers are parsed
 without validating or decoding the full pixel buffer, and the scan supports
 DuckDB projection pushdown so it only materializes requested result columns.
 

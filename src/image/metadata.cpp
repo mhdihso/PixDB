@@ -6,6 +6,7 @@
 
 #include <array>
 #include <cstring>
+#include <vector>
 
 namespace duckdb {
 namespace pixdb {
@@ -56,7 +57,7 @@ int StbiEof(void *user) {
 
 const stbi_io_callbacks STBI_CALLBACKS = {StbiRead, StbiSkip, StbiEof};
 
-bool StartsWith(const std::array<uint8_t, 16> &header, idx_t bytes_read, const uint8_t *signature,
+bool StartsWith(const std::array<uint8_t, 18> &header, idx_t bytes_read, const uint8_t *signature,
                 idx_t signature_size) {
 	return bytes_read >= signature_size && memcmp(header.data(), signature, signature_size) == 0;
 }
@@ -141,6 +142,112 @@ bool GifHasTransparency(FileHandle &handle) {
 	}
 }
 
+uint16_t ReadU16(const uint8_t *data, bool big_endian) {
+	return big_endian ? static_cast<uint16_t>((data[0] << 8) | data[1])
+	                  : static_cast<uint16_t>((data[1] << 8) | data[0]);
+}
+
+uint32_t ReadU32(const uint8_t *data, bool big_endian) {
+	return big_endian ? (static_cast<uint32_t>(data[0]) << 24) | (static_cast<uint32_t>(data[1]) << 16) |
+	                        (static_cast<uint32_t>(data[2]) << 8) | static_cast<uint32_t>(data[3])
+	                  : (static_cast<uint32_t>(data[3]) << 24) | (static_cast<uint32_t>(data[2]) << 16) |
+	                        (static_cast<uint32_t>(data[1]) << 8) | static_cast<uint32_t>(data[0]);
+}
+
+// Finds the Orientation tag (0x0112) in the first IFD of an EXIF TIFF block. Returns zero if absent or invalid.
+uint8_t ParseExifOrientation(const std::vector<uint8_t> &exif) {
+	if (exif.size() < 14 || memcmp(exif.data(), "Exif\0\0", 6) != 0) {
+		return 0;
+	}
+	auto *tiff = exif.data() + 6;
+	auto tiff_size = exif.size() - 6;
+	bool big_endian;
+	if (tiff[0] == 'M' && tiff[1] == 'M') {
+		big_endian = true;
+	} else if (tiff[0] == 'I' && tiff[1] == 'I') {
+		big_endian = false;
+	} else {
+		return 0;
+	}
+	if (ReadU16(tiff + 2, big_endian) != 42) {
+		return 0;
+	}
+	auto ifd_offset = static_cast<uint64_t>(ReadU32(tiff + 4, big_endian));
+	if (ifd_offset + 2 > tiff_size) {
+		return 0;
+	}
+	auto entry_count = ReadU16(tiff + ifd_offset, big_endian);
+	for (uint32_t entry = 0; entry < entry_count; entry++) {
+		auto entry_offset = ifd_offset + 2 + static_cast<uint64_t>(entry) * 12;
+		if (entry_offset + 12 > tiff_size) {
+			return 0;
+		}
+		auto *record = tiff + entry_offset;
+		if (ReadU16(record, big_endian) != 0x0112) {
+			continue;
+		}
+		// Orientation is a SHORT with a single value stored inline.
+		if (ReadU16(record + 2, big_endian) != 3 || ReadU32(record + 4, big_endian) != 1) {
+			return 0;
+		}
+		auto value = ReadU16(record + 8, big_endian);
+		return value >= 1 && value <= 8 ? static_cast<uint8_t>(value) : 0;
+	}
+	return 0;
+}
+
+// Walks JPEG marker segments looking for the EXIF APP1 block.
+uint8_t ReadJpegOrientation(FileHandle &handle) {
+	constexpr idx_t MAX_EXIF_SEGMENT_BYTES = 64 * 1024;
+	handle.Reset();
+	std::array<uint8_t, 2> marker {};
+	if (!ReadExact(handle, marker.data(), 2) || marker[0] != 0xFF || marker[1] != 0xD8) {
+		return 0;
+	}
+	while (true) {
+		// Markers are 0xFF followed by a non-0xFF code; extra 0xFF bytes are padding.
+		uint8_t byte = 0;
+		do {
+			if (!ReadExact(handle, &byte, 1)) {
+				return 0;
+			}
+		} while (byte != 0xFF);
+		uint8_t code = 0xFF;
+		while (code == 0xFF) {
+			if (!ReadExact(handle, &code, 1)) {
+				return 0;
+			}
+		}
+		if (code == 0xD9 || code == 0xDA) {
+			return 0; // end of image or start of scan: no EXIF before pixel data
+		}
+		if (code == 0x01 || (code >= 0xD0 && code <= 0xD7)) {
+			continue; // standalone markers without a length
+		}
+		std::array<uint8_t, 2> length_bytes {};
+		if (!ReadExact(handle, length_bytes.data(), 2)) {
+			return 0;
+		}
+		idx_t segment_size = ReadU16(length_bytes.data(), true);
+		if (segment_size < 2) {
+			return 0;
+		}
+		segment_size -= 2;
+		if (code == 0xE1 && segment_size <= MAX_EXIF_SEGMENT_BYTES) {
+			std::vector<uint8_t> segment(segment_size);
+			if (!ReadExact(handle, segment.data(), segment_size)) {
+				return 0;
+			}
+			auto orientation = ParseExifOrientation(segment);
+			if (orientation != 0 || (segment.size() >= 6 && memcmp(segment.data(), "Exif\0\0", 6) == 0)) {
+				return orientation;
+			}
+		} else {
+			handle.Seek(handle.SeekPosition() + segment_size);
+		}
+	}
+}
+
 } // namespace
 
 string DetectImageFormat(FileHandle &handle) {
@@ -151,7 +258,7 @@ string DetectImageFormat(FileHandle &handle) {
 	static constexpr uint8_t BMP_SIGNATURE[] = {'B', 'M'};
 
 	handle.Reset();
-	std::array<uint8_t, 16> header {};
+	std::array<uint8_t, 18> header {};
 	auto bytes_read = static_cast<idx_t>(handle.Read(header.data(), header.size()));
 	handle.Reset();
 
@@ -165,8 +272,13 @@ string DetectImageFormat(FileHandle &handle) {
 	    StartsWith(header, bytes_read, GIF89A_SIGNATURE, sizeof(GIF89A_SIGNATURE))) {
 		return "gif";
 	}
-	if (StartsWith(header, bytes_read, BMP_SIGNATURE, sizeof(BMP_SIGNATURE))) {
-		return "bmp";
+	if (StartsWith(header, bytes_read, BMP_SIGNATURE, sizeof(BMP_SIGNATURE)) && bytes_read >= 18) {
+		// Also check the DIB header size so text that merely starts with "BM" is not taken for a bitmap.
+		auto dib_size = ReadU32(header.data() + 14, false);
+		if (dib_size == 12 || dib_size == 40 || dib_size == 52 || dib_size == 56 || dib_size == 64 || dib_size == 108 ||
+		    dib_size == 124) {
+			return "bmp";
+		}
 	}
 	return string();
 }
@@ -196,6 +308,10 @@ ImageMetadata ReadImageMetadata(FileHandle &handle, string format) {
 	if (format == "gif") {
 		channels = GifHasTransparency(handle) ? 4 : 3;
 	}
+	uint8_t orientation = 0;
+	if (format == "jpeg") {
+		orientation = ReadJpegOrientation(handle);
+	}
 
 	ImageMetadata result;
 	result.format = std::move(format);
@@ -203,6 +319,7 @@ ImageMetadata ReadImageMetadata(FileHandle &handle, string format) {
 	result.height = static_cast<uint32_t>(normalized_height);
 	result.channels = static_cast<uint8_t>(channels);
 	result.has_alpha = channels == 2 || channels == 4;
+	result.orientation = orientation;
 	return result;
 }
 

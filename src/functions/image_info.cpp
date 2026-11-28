@@ -24,6 +24,7 @@ LogicalType ImageInfoType() {
 	children.emplace_back("has_alpha", LogicalType::BOOLEAN);
 	children.emplace_back("size", LogicalType::UBIGINT);
 	children.emplace_back("last_modified", LogicalType::TIMESTAMP);
+	children.emplace_back("orientation", LogicalType::UTINYINT);
 	return LogicalType::STRUCT(std::move(children));
 }
 
@@ -59,6 +60,8 @@ Value ReadImageInfo(ClientContext &context, const string &path) {
 	children.emplace_back("has_alpha", Value::BOOLEAN(metadata.has_alpha));
 	children.emplace_back("size", Value::UBIGINT(handle->GetFileSize()));
 	children.emplace_back("last_modified", std::move(last_modified));
+	children.emplace_back("orientation", metadata.orientation == 0 ? Value(LogicalType::UTINYINT)
+	                                                               : Value::UTINYINT(metadata.orientation));
 	return Value::STRUCT(std::move(children));
 }
 
