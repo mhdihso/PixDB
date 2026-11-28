@@ -176,15 +176,20 @@ statement ok
 RESET pixdb_ascii_width;
 
 statement ok
-SET pixdb_ascii_converter_path = 'printf';
+SET pixdb_ascii_converter_path = 'echo';
 
 skipif windows
 query T
 SELECT ascii_line
-FROM pixdb_ascii_lines('%s\n%s\n');
+FROM pixdb_ascii_lines('-h');
 ----
---width
-80
+--width 80 -- -h
+
+skipif windows
+query T
+SELECT rtrim(pixdb_ascii('--version'), chr(10));
+----
+--width 80 -- --version
 
 statement ok
 RESET pixdb_ascii_converter_path;

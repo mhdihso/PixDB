@@ -119,7 +119,7 @@ void AddFlag(vector<string> &arguments, const char *flag, bool enabled) {
 }
 
 vector<string> BuildArguments(const string &image_path, const AsciiSettings &settings) {
-	vector<string> arguments {settings.converter_path, image_path};
+	vector<string> arguments {settings.converter_path};
 
 	if (settings.height == 0) {
 		arguments.emplace_back("--width");
@@ -144,6 +144,9 @@ vector<string> BuildArguments(const string &image_path, const AsciiSettings &set
 		arguments.emplace_back("--threshold");
 		arguments.push_back(std::to_string(settings.threshold));
 	}
+	// Everything after "--" is positional, so a path beginning with "-" cannot be parsed as a converter option.
+	arguments.emplace_back("--");
+	arguments.push_back(image_path);
 	return arguments;
 }
 
