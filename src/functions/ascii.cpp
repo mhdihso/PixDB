@@ -20,6 +20,8 @@
 #include <string>
 
 #ifdef _WIN32
+#include "duckdb/common/windows_util.hpp"
+
 #include <windows.h>
 #else
 #include <fcntl.h>
@@ -207,6 +209,20 @@ string QuoteWindowsArgument(const string &argument) {
 	return result;
 }
 
+struct WindowsHandle {
+	explicit WindowsHandle(HANDLE handle_p) : handle(handle_p) {
+	}
+	~WindowsHandle() {
+		if (handle != INVALID_HANDLE_VALUE && handle != nullptr) {
+			CloseHandle(handle);
+		}
+	}
+	WindowsHandle(const WindowsHandle &) = delete;
+	WindowsHandle &operator=(const WindowsHandle &) = delete;
+
+	HANDLE handle;
+};
+
 struct WindowsPipe {
 	HANDLE read_handle = nullptr;
 	HANDLE write_handle = nullptr;
@@ -276,18 +292,28 @@ string RunProcess(ClientContext &context, const vector<string> &arguments, uint6
 		}
 		command_line += QuoteWindowsArgument(argument);
 	}
-	vector<char> mutable_command(command_line.begin(), command_line.end());
-	mutable_command.push_back('\0');
+	// Use the wide API so UTF-8 paths survive, and pass no application name so that Windows searches PATH
+	// (and appends .exe) for the converter.
+	auto wide_command = WindowsUtil::UTF8ToUnicode(command_line.c_str());
+	vector<wchar_t> mutable_command(wide_command.begin(), wide_command.end());
+	mutable_command.push_back(L'\0');
 
-	STARTUPINFOA startup_info {};
-	startup_info.cb = sizeof(STARTUPINFOA);
+	// The converter has no use for the host's stdin.
+	SECURITY_ATTRIBUTES inheritable {};
+	inheritable.nLength = sizeof(SECURITY_ATTRIBUTES);
+	inheritable.bInheritHandle = TRUE;
+	WindowsHandle null_input(CreateFileA("NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &inheritable,
+	                                     OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+
+	STARTUPINFOW startup_info {};
+	startup_info.cb = sizeof(STARTUPINFOW);
 	startup_info.dwFlags = STARTF_USESTDHANDLES;
-	startup_info.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+	startup_info.hStdInput = null_input.handle;
 	startup_info.hStdOutput = standard_output.write_handle;
 	startup_info.hStdError = standard_error.write_handle;
 	PROCESS_INFORMATION process_info {};
-	if (!CreateProcessA(arguments[0].c_str(), mutable_command.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr,
-	                    nullptr, &startup_info, &process_info)) {
+	if (!CreateProcessW(nullptr, mutable_command.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr,
+	                    &startup_info, &process_info)) {
 		throw IOException("PixDB could not start ascii-image-converter (%d)", GetLastError());
 	}
 	standard_output.CloseWrite();
